@@ -108,6 +108,9 @@ void BgAutoQueue::LoadConfig()
     if (_intervalMs > 0 && _warningLeadMs >= _intervalMs)
         LOG_WARN("module", "BgAutoQueue.WarningLeadTime ({} s) >= Interval ({} min); the warning will not fire.", warningLeadSec, intervalMin);
 
+    if (_initialDelayMs > 0 && _warningLeadMs >= _initialDelayMs)
+        LOG_WARN("module", "BgAutoQueue.WarningLeadTime ({} s) >= InitialDelay ({} s); no warning will fire before the first pass.", warningLeadSec, initialDelaySec);
+
     _crossFaction     = sConfigMgr->GetOption<bool>("BgAutoQueue.CrossFaction", true);
     _skipGameMasters  = sConfigMgr->GetOption<bool>("BgAutoQueue.SkipGameMasters", true);
     _skipAfk          = sConfigMgr->GetOption<bool>("BgAutoQueue.SkipAFK", true);

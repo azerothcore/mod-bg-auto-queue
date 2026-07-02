@@ -8,6 +8,7 @@
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
 #include "BattlegroundQueue.h"
+#include "BattlegroundUtils.h"
 #include "Chat.h"
 #include "Config.h"
 #include "Containers.h"
@@ -406,9 +407,21 @@ BgAutoQueue::QueuedWaiters BgAutoQueue::CountUninvitedWaiters(BattlegroundTypeId
     return waiters;
 }
 
+uint32 BgAutoQueue::GetEffectiveMinPlayersPerTeam(Battleground* bgTemplate, BracketBucket const& bucket) const
+{
+    PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketByLevel(bgTemplate->GetMapId(), bucket.minLevel);
+    if (!bracketEntry)
+        bracketEntry = GetBattlegroundBracketByLevel(bgTemplate->GetMapId(), bucket.maxLevel);
+
+    if (!bracketEntry)
+        return bgTemplate->GetMinPlayersPerTeam();
+
+    return ::GetMinPlayersPerTeam(bgTemplate, bracketEntry);
+}
+
 bool BgAutoQueue::IsViable(Battleground* bgTemplate, BracketBucket const& bucket) const
 {
-    uint32 const minPerTeam = bgTemplate->GetMinPlayersPerTeam();
+    uint32 const minPerTeam = GetEffectiveMinPlayersPerTeam(bgTemplate, bucket);
     QueuedWaiters const waiters = CountUninvitedWaiters(bgTemplate->GetBgTypeID(), bucket.minLevel, bucket.maxLevel);
 
     if (_crossFaction)
@@ -525,7 +538,7 @@ BattlegroundTypeId BgAutoQueue::SelectBattlegroundForBracket(BracketBucket const
         if (!bgTemplate)
             continue;
 
-        uint32 const minPerTeam = bgTemplate->GetMinPlayersPerTeam();
+        uint32 const minPerTeam = GetEffectiveMinPlayersPerTeam(bgTemplate, bucket);
         if (minPerTeam < bestMin || (minPerTeam == bestMin && bgTypeId < best))
         {
             bestMin = minPerTeam;

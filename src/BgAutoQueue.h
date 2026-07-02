@@ -143,6 +143,15 @@ private:
     QueuedWaiters CountUninvitedWaiters(BattlegroundTypeId bgTypeId,
         uint32 minLevel, uint32 maxLevel) const;
 
+    // Bracket-aware MinPlayersPerTeam for viability math: resolves the bucket's
+    // bracket on the candidate BG's own map and returns the same override-aware
+    // minimum core matching uses (GetMinPlayersPerTeam, BattlegroundUtils.h), so
+    // Battleground.Override.LowLevels.MinPlayers is honoured on sub-max brackets.
+    // Bucket levels come from the WSG reference map, so the candidate may have no
+    // bracket at minLevel (hence the maxLevel retry) or none at all, in which
+    // case the raw template minimum is returned.
+    uint32 GetEffectiveMinPlayersPerTeam(Battleground* bgTemplate, BracketBucket const& bucket) const;
+
     // Viability per CrossFaction: cross-faction => total >= 2*min; otherwise
     // each faction tally >= min. Includes uninvited players already queued for
     // the candidate BG at the bucket's levels, not just the freshly-gathered batch.

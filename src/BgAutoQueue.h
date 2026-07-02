@@ -7,6 +7,7 @@
 
 #include "DBCEnums.h"
 #include "ObjectGuid.h"
+#include "Optional.h"
 #include "SharedDefines.h"
 
 #include <array>
@@ -149,15 +150,21 @@ private:
 
     // Selects the BG for a populated bracket: live-BG reinforcement first,
     // then a not-yet-running BG that already has uninvited queuers, then a
-    // random pick from the configured pool with documented fallbacks.
-    BattlegroundTypeId SelectBattlegroundForBracket(BracketBucket const& bucket) const;
+    // random pick from the configured pool with documented fallbacks. On a
+    // live-BG pick, liveBracket carries the matched game's own map-relative
+    // bracket id; it stays empty on every other path.
+    BattlegroundTypeId SelectBattlegroundForBracket(BracketBucket const& bucket,
+        Optional<BattlegroundBracketId>& liveBracket) const;
 
-    // Queues every player in the bucket into bgTypeId, then schedules a single
-    // queue update for the bracket. Returns the number of players queued. When
-    // non-null, skippedAtQueueTime is incremented for each bucket player
-    // dropped by the queue-time re-check or the BG-specific veto.
+    // Queues every player in the bucket into bgTypeId, then schedules one
+    // queue update per distinct bracket queued into. When liveBracket is set
+    // (live-BG reinforcement), players whose own bracket differs are skipped —
+    // that game's queue list would never serve them. Returns the number of
+    // players queued. When non-null, skippedAtQueueTime is incremented for each
+    // bucket player dropped by the queue-time re-check, the BG-specific veto,
+    // or the off-bracket skip.
     uint32 QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const& bucket,
-        uint32* skippedAtQueueTime = nullptr);
+        Optional<BattlegroundBracketId> liveBracket, uint32* skippedAtQueueTime = nullptr);
 
     void BroadcastWarning() const;
 

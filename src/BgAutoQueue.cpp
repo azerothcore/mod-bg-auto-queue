@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <limits>
 #include <unordered_map>
+#include <utility>
 
 namespace
 {
@@ -417,10 +418,11 @@ bool BgAutoQueue::IsViable(Battleground* bgTemplate, BracketBucket const& bucket
         && (bucket.horde + waiters.horde) >= minPerTeam;
 }
 
-BattlegroundTypeId BgAutoQueue::SelectBattlegroundForBracket(BracketBucket const& bucket) const
+BattlegroundTypeId BgAutoQueue::SelectBattlegroundForBracket(BracketBucket const& bucket,
+    Optional<BattlegroundBracketId>& liveBracket) const
 {
     // (a) Live-BG reinforcement (priority; not limited to the pool).
-    std::vector<BattlegroundTypeId> liveTypes;
+    std::vector<std::pair<BattlegroundTypeId, BattlegroundBracketId>> liveTypes;
     for (BattlegroundTypeId bgTypeId : BG_NORMAL_TYPES)
     {
         if (sDisableMgr->IsDisabledFor(DISABLE_TYPE_BATTLEGROUND, bgTypeId, nullptr))
@@ -440,13 +442,17 @@ BattlegroundTypeId BgAutoQueue::SelectBattlegroundForBracket(BracketBucket const
             if (!BucketFitsLiveBg(bg, bucket))
                 continue;
 
-            liveTypes.push_back(bgTypeId);
+            liveTypes.push_back({ bgTypeId, bg->GetBracketId() });
             break;
         }
     }
 
     if (!liveTypes.empty())
-        return Acore::Containers::SelectRandomContainerElement(liveTypes);
+    {
+        auto const& [bgTypeId, bracketId] = Acore::Containers::SelectRandomContainerElement(liveTypes);
+        liveBracket = bracketId;
+        return bgTypeId;
+    }
 
     // (a2) Prefer a not-yet-running BG that already has uninvited queuers, so a
     // manual queuer's chosen BG is reinforced instead of bypassed. Among viable
@@ -530,7 +536,8 @@ BattlegroundTypeId BgAutoQueue::SelectBattlegroundForBracket(BracketBucket const
     return best;
 }
 
-uint32 BgAutoQueue::QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const& bucket, uint32* skippedAtQueueTime)
+uint32 BgAutoQueue::QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const& bucket,
+    Optional<BattlegroundBracketId> liveBracket, uint32* skippedAtQueueTime)
 {
     Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(bgTypeId);
     if (!bgTemplate)
@@ -543,7 +550,7 @@ uint32 BgAutoQueue::QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const
     BattlegroundQueue& bgQueue = sBattlegroundMgr->GetBattlegroundQueue(bgQueueTypeId);
 
     uint32 queued = 0;
-    BattlegroundBracketId scheduledBracket = BG_BRACKET_ID_FIRST;
+    std::vector<BattlegroundBracketId> scheduledBrackets;
 
     for (ObjectGuid guid : bucket.players)
     {
@@ -577,6 +584,16 @@ uint32 BgAutoQueue::QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const
             continue;
         }
 
+        // Tier-a reinforcement targets one live game; a player whose own bracket
+        // differs would sit in a queue list that game never serves.
+        if (liveBracket && bracketEntry->GetBracketId() != *liveBracket)
+        {
+            LOG_DEBUG("module", "mod-bg-auto-queue: skip {}: level {} is outside the live game's bracket.", player->GetName(), player->GetLevel());
+            if (skippedAtQueueTime)
+                ++*skippedAtQueueTime;
+            continue;
+        }
+
         GroupQueueInfo* ginfo = bgQueue.AddGroup(player, nullptr, bgTypeId, bracketEntry, 0, false, false, 0, 0);
         uint32 avgWaitTime = bgQueue.GetAverageQueueWaitTime(ginfo);
         uint32 queueSlot = player->AddBattlegroundQueueId(bgQueueTypeId);
@@ -590,15 +607,19 @@ uint32 BgAutoQueue::QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const
 
         sScriptMgr->OnPlayerJoinBG(player);
 
-        scheduledBracket = bracketEntry->GetBracketId();
+        if (std::find(scheduledBrackets.begin(), scheduledBrackets.end(), bracketEntry->GetBracketId()) == scheduledBrackets.end())
+            scheduledBrackets.push_back(bracketEntry->GetBracketId());
         ++queued;
 
         LOG_DEBUG("module", "mod-bg-auto-queue: queued {} into bgTypeId {}.", player->GetName(), static_cast<uint32>(bgTypeId));
     }
 
-    // Schedule a single queue update for the bracket, not once per player.
-    if (queued > 0)
+    // One queue update per distinct bracket queued into, not once per player.
+    for (BattlegroundBracketId scheduledBracket : scheduledBrackets)
+    {
         sBattlegroundMgr->ScheduleQueueUpdate(0, 0, bgQueueTypeId, bgTypeId, scheduledBracket);
+        LOG_DEBUG("module", "mod-bg-auto-queue: scheduled queue update for bgTypeId {} bracket {}.", static_cast<uint32>(bgTypeId), static_cast<uint32>(scheduledBracket));
+    }
 
     return queued;
 }
@@ -643,7 +664,8 @@ BgAutoQueue::QueuePassResult BgAutoQueue::RunQueuePass()
 
     for (auto const& [bracketId, bucket] : buckets)
     {
-        BattlegroundTypeId bgTypeId = SelectBattlegroundForBracket(bucket);
+        Optional<BattlegroundBracketId> liveBracket;
+        BattlegroundTypeId bgTypeId = SelectBattlegroundForBracket(bucket, liveBracket);
         if (bgTypeId == BATTLEGROUND_TYPE_NONE)
         {
             LOG_DEBUG("module", "mod-bg-auto-queue: bracket {} has no eligible battleground, skipping.", static_cast<uint32>(bracketId));
@@ -651,7 +673,7 @@ BgAutoQueue::QueuePassResult BgAutoQueue::RunQueuePass()
             continue;
         }
 
-        uint32 const queued = QueueBucket(bgTypeId, bucket, &result.skippedAtQueueTime);
+        uint32 const queued = QueueBucket(bgTypeId, bucket, liveBracket, &result.skippedAtQueueTime);
         if (queued > 0)
         {
             result.players += queued;

@@ -110,6 +110,9 @@ void BgAutoQueue::LoadConfig()
     if (_intervalMs > 0 && _warningLeadMs >= _intervalMs)
         LOG_WARN("module", "BgAutoQueue.WarningLeadTime ({} s) >= Interval ({} min); the warning will not fire.", warningLeadSec, intervalMin);
 
+    if (_initialDelayMs > 0 && _warningLeadMs >= _initialDelayMs)
+        LOG_WARN("module", "BgAutoQueue.WarningLeadTime ({} s) >= InitialDelay ({} s); no warning will fire before the first pass.", warningLeadSec, initialDelaySec);
+
     _crossFaction     = sConfigMgr->GetOption<bool>("BgAutoQueue.CrossFaction", true);
 
     // Mirror mod-cfbg's defaults (CFBG.cpp LoadConfig). Only CFBG on + EvenTeams
@@ -139,9 +142,10 @@ void BgAutoQueue::LoadConfig()
     }
 
     // Reset timing on (re)load. Reload re-applies InitialDelay — accepted.
-    _elapsedMs   = 0;
-    _warningSent = false;
-    _firstPass   = true;
+    _elapsedMs         = 0;
+    _warningSent       = false;
+    _firstPass         = true;
+    _matcherWarnLogged = false;
 
     LOG_INFO("module", "mod-bg-auto-queue: enabled={}, levels=[{}-{}], pool size={}, interval={} min, initialDelay={} s, warningLead={} s, crossFaction={}, evenTeamsStrict={}, skipGM={}, skipAFK={}, skipAuras={}.",
         _enabled, _levelMin, _levelMax, _poolRaw.size(), intervalMin, initialDelaySec, warningLeadSec, _crossFaction, _evenTeamsStrict, _skipGameMasters, _skipAfk, _skipAuras.size());
@@ -403,9 +407,20 @@ BgAutoQueue::QueuedWaiters BgAutoQueue::CountUninvitedWaiters(BattlegroundTypeId
                 if (gInfo->IsInvitedToBGInstanceGUID != 0)
                     continue;
 
+                if (_crossFaction && !_matcherWarnLogged
+                    && (groupType == BG_QUEUE_NORMAL_ALLIANCE || groupType == BG_QUEUE_NORMAL_HORDE))
+                {
+                    LOG_WARN("module", "mod-bg-auto-queue: BgAutoQueue.CrossFaction = 1 but uninvited "
+                        "players sit in a faction-specific queue bucket, so no cross-faction matcher "
+                        "(e.g. mod-cfbg) appears to be active. Total-based viability can queue "
+                        "faction-lopsided batches the core queue never pops. Set "
+                        "BgAutoQueue.CrossFaction = 0 on a stock core.");
+                    _matcherWarnLogged = true;
+                }
+
                 uint32 const count = static_cast<uint32>(gInfo->Players.size());
                 waiters.total += count;
-                if (gInfo->teamId == TEAM_ALLIANCE)
+                if (gInfo->RealTeamID == TEAM_ALLIANCE)
                     waiters.alliance += count;
                 else
                     waiters.horde += count;

@@ -28,6 +28,13 @@ commands — see **[docs/how-it-works.md](docs/how-it-works.md)**.
 
 ## Interactions with other systems
 
+- **Cross-faction matcher (mod-cfbg).** `BgAutoQueue.CrossFaction = 1` judges
+  viability on the total player count and assumes a cross-faction matcher such
+  as [mod-cfbg](https://github.com/azerothcore/mod-cfbg) fills both teams. On a
+  stock core the queue itself still requires the minimum in each faction, so
+  mode 1 can queue faction-lopsided batches that never pop; set
+  `CrossFaction = 0` there. The module logs a warning when it detects this
+  misconfiguration.
 - **Deserter tracking noise.** If `Battleground.TrackDeserters.Enable` is enabled,
   players who decline auto-queue invites may appear in the deserter tracking
   table. This is informational only, not a player-facing penalty.
@@ -82,7 +89,7 @@ All options are documented in `conf/mod-bg-auto-queue.conf.dist`:
 - `BgAutoQueue.InitialDelay` — seconds before the first pass after startup/reload.
 - `BgAutoQueue.WarningLeadTime` — seconds before a pass to broadcast the warning.
 - `BgAutoQueue.BroadcastMessage` — the warning text (empty disables it).
-- `BgAutoQueue.CrossFaction` — how the available count is judged against a BG's minimum players per team.
+- `BgAutoQueue.CrossFaction` — how the available count is judged against a BG's minimum players per team; `1` requires a cross-faction matcher such as mod-cfbg (see "Interactions with other systems").
 - `BgAutoQueue.SkipGameMasters` — skip GMs in the warning and the queueing.
 
 ## Commands

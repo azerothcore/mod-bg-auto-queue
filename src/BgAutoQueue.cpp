@@ -128,9 +128,10 @@ void BgAutoQueue::LoadConfig()
     }
 
     // Reset timing on (re)load. Reload re-applies InitialDelay — accepted.
-    _elapsedMs   = 0;
-    _warningSent = false;
-    _firstPass   = true;
+    _elapsedMs         = 0;
+    _warningSent       = false;
+    _firstPass         = true;
+    _matcherWarnLogged = false;
 
     LOG_INFO("module", "mod-bg-auto-queue: enabled={}, levels=[{}-{}], pool size={}, interval={} min, initialDelay={} s, warningLead={} s, crossFaction={}, skipGM={}, skipAFK={}, skipAuras={}.",
         _enabled, _levelMin, _levelMax, _poolRaw.size(), intervalMin, initialDelaySec, warningLeadSec, _crossFaction, _skipGameMasters, _skipAfk, _skipAuras.size());
@@ -376,9 +377,20 @@ BgAutoQueue::QueuedWaiters BgAutoQueue::CountUninvitedWaiters(BattlegroundTypeId
             if (gInfo->IsInvitedToBGInstanceGUID != 0)
                 continue;
 
+            if (_crossFaction && !_matcherWarnLogged
+                && (groupType == BG_QUEUE_NORMAL_ALLIANCE || groupType == BG_QUEUE_NORMAL_HORDE))
+            {
+                LOG_WARN("module", "mod-bg-auto-queue: BgAutoQueue.CrossFaction = 1 but uninvited "
+                    "players sit in a faction-specific queue bucket, so no cross-faction matcher "
+                    "(e.g. mod-cfbg) appears to be active. Total-based viability can queue "
+                    "faction-lopsided batches the core queue never pops. Set "
+                    "BgAutoQueue.CrossFaction = 0 on a stock core.");
+                _matcherWarnLogged = true;
+            }
+
             uint32 const count = static_cast<uint32>(gInfo->Players.size());
             waiters.total += count;
-            if (gInfo->teamId == TEAM_ALLIANCE)
+            if (gInfo->RealTeamID == TEAM_ALLIANCE)
                 waiters.alliance += count;
             else
                 waiters.horde += count;

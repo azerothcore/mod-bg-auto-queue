@@ -114,7 +114,15 @@ BgAutoQueue.BroadcastMessage = "A Battleground event is starting shortly. Type .
 #        Description: How the available player count is judged against a
 #                     battleground's minimum players per team when several
 #                     pool candidates exist.
+#                     Mode 1 assumes a cross-faction matcher (such as
+#                     mod-cfbg) is installed and active. On a stock core the
+#                     queue itself still requires the minimum in EACH
+#                     faction, so mode 1 can queue faction-lopsided batches
+#                     that never pop; players stay queued until enough
+#                     minority-faction players appear. Without a
+#                     cross-faction matcher, set this to 0.
 #        Default:     1 - Cross-faction: total players >= 2 x MinPlayersPerTeam
+#                         (requires a cross-faction matcher such as mod-cfbg)
 #                     0 - Vanilla: Alliance >= min AND Horde >= min
 #
 

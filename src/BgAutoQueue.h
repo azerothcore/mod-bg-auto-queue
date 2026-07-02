@@ -134,7 +134,8 @@ private:
     };
 
     // Counts uninvited players already sitting in bgTypeId's core queue for this
-    // bracket, split by faction. Scans every solo/premade/cross-faction group
+    // bracket, split by the players' real faction (RealTeamID, immune to CFBG's
+    // staging mutations of teamId). Scans every solo/premade/cross-faction group
     // bucket because which bucket a manual queuer lands in depends on whether
     // mod-cfbg is active. Groups already invited to a forming instance are skipped.
     QueuedWaiters CountUninvitedWaiters(BattlegroundTypeId bgTypeId,
@@ -184,6 +185,9 @@ private:
     uint32 _elapsedMs = 0;
     bool _warningSent = false;
     bool _firstPass = true;
+    // Latches the CrossFaction/matcher WARN to once per config load (mutable:
+    // CountUninvitedWaiters is const).
+    mutable bool _matcherWarnLogged = false;
 };
 
 #define sBgAutoQueue BgAutoQueue::instance()

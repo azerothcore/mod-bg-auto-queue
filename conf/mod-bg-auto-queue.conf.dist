@@ -40,6 +40,11 @@ BgAutoQueue.Level.Min = 10
 #    BgAutoQueue.Level.Max
 #        Description: Maximum character level eligible for the automatic queue.
 #                     Players above this level are skipped.
+#                     On sub-max brackets, batch viability follows the core
+#                     Battleground.Override.LowLevels.MinPlayers override when
+#                     set. A max-level bracket (reachable only with
+#                     Level.Max = 80) keeps the raw template minimums,
+#                     matching core.
 #        Default:     79
 #
 

@@ -121,7 +121,7 @@ private:
             handler->PSendSysMessage("  no eligible battleground for their level: {} bracket(s)", result.bracketsWithoutBg);
 
         if (result.skippedAtQueueTime > 0)
-            handler->PSendSysMessage("  dropped at queue time (state change or veto): {} player(s)", result.skippedAtQueueTime);
+            handler->PSendSysMessage("  dropped at queue time (state change, veto, or off-bracket): {} player(s)", result.skippedAtQueueTime);
     }
 };
 

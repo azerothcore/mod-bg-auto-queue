@@ -111,6 +111,15 @@ void BgAutoQueue::LoadConfig()
         LOG_WARN("module", "BgAutoQueue.WarningLeadTime ({} s) >= Interval ({} min); the warning will not fire.", warningLeadSec, intervalMin);
 
     _crossFaction     = sConfigMgr->GetOption<bool>("BgAutoQueue.CrossFaction", true);
+
+    // Mirror mod-cfbg's defaults (CFBG.cpp LoadConfig). Only CFBG on + EvenTeams
+    // on + threshold 0 pins CFBG's allowedDiff to 0 in both match formation and
+    // reinforcement; every other combination tolerates odd totals, so the parity
+    // trim in QueueBucket self-disables (including installs without mod-cfbg).
+    _evenTeamsStrict = sConfigMgr->GetOption<bool>("CFBG.Enable", false)
+        && sConfigMgr->GetOption<bool>("CFBG.EvenTeams.Enabled", false)
+        && sConfigMgr->GetOption<uint32>("CFBG.EvenTeams.MaxPlayersThreshold", 0) == 0;
+
     _skipGameMasters  = sConfigMgr->GetOption<bool>("BgAutoQueue.SkipGameMasters", true);
     _skipAfk          = sConfigMgr->GetOption<bool>("BgAutoQueue.SkipAFK", true);
     _broadcastMessage = sConfigMgr->GetOption<std::string>("BgAutoQueue.BroadcastMessage", BG_AUTO_QUEUE_DEFAULT_BROADCAST);
@@ -134,8 +143,8 @@ void BgAutoQueue::LoadConfig()
     _warningSent = false;
     _firstPass   = true;
 
-    LOG_INFO("module", "mod-bg-auto-queue: enabled={}, levels=[{}-{}], pool size={}, interval={} min, initialDelay={} s, warningLead={} s, crossFaction={}, skipGM={}, skipAFK={}, skipAuras={}.",
-        _enabled, _levelMin, _levelMax, _poolRaw.size(), intervalMin, initialDelaySec, warningLeadSec, _crossFaction, _skipGameMasters, _skipAfk, _skipAuras.size());
+    LOG_INFO("module", "mod-bg-auto-queue: enabled={}, levels=[{}-{}], pool size={}, interval={} min, initialDelay={} s, warningLead={} s, crossFaction={}, evenTeamsStrict={}, skipGM={}, skipAFK={}, skipAuras={}.",
+        _enabled, _levelMin, _levelMax, _poolRaw.size(), intervalMin, initialDelaySec, warningLeadSec, _crossFaction, _evenTeamsStrict, _skipGameMasters, _skipAfk, _skipAuras.size());
 
     // Opt-out is stored via the core PlayerSettings system, which only persists
     // across logins when EnablePlayerSettings is on. Without it, .bgevents
@@ -562,8 +571,9 @@ uint32 BgAutoQueue::QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const
 
     BattlegroundQueue& bgQueue = sBattlegroundMgr->GetBattlegroundQueue(bgQueueTypeId);
 
-    uint32 queued = 0;
-    std::vector<BattlegroundBracketId> scheduledBrackets;
+    // Phase 1: re-validate and collect. Holding Player* between the two phases
+    // is safe: both run inside this one synchronous call, no tick boundary.
+    std::vector<std::pair<Player*, PvPDifficultyEntry const*>> verified;
 
     for (ObjectGuid guid : bucket.players)
     {
@@ -607,6 +617,28 @@ uint32 BgAutoQueue::QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const
             continue;
         }
 
+        verified.push_back({ player, bracketEntry });
+    }
+
+    // Strict EvenTeams (allowedDiff 0) can never invite an odd total: one solo
+    // would be stranded until an external parity break. Leave the newest
+    // unqueued instead; the next pass picks them up.
+    if (_crossFaction && _evenTeamsStrict && !verified.empty())
+    {
+        QueuedWaiters const waiters = CountUninvitedWaiters(bgTypeId, bucket.minLevel, bucket.maxLevel);
+        if ((verified.size() + waiters.total) % 2 != 0)
+        {
+            LOG_DEBUG("module", "mod-bg-auto-queue: parity trim: leaving {} unqueued to keep the wave even for strict EvenTeams.", verified.back().first->GetName());
+            verified.pop_back();
+        }
+    }
+
+    // Phase 2: queue everyone that survived.
+    uint32 queued = 0;
+    std::vector<BattlegroundBracketId> scheduledBrackets;
+
+    for (auto const& [player, bracketEntry] : verified)
+    {
         GroupQueueInfo* ginfo = bgQueue.AddGroup(player, nullptr, bgTypeId, bracketEntry, 0, false, false, 0, 0);
         uint32 avgWaitTime = bgQueue.GetAverageQueueWaitTime(ginfo);
         uint32 queueSlot = player->AddBattlegroundQueueId(bgQueueTypeId);

@@ -168,10 +168,14 @@ private:
     // Queues every player in the bucket into bgTypeId, then schedules one
     // queue update per distinct bracket queued into. When liveBracket is set
     // (live-BG reinforcement), players whose own bracket differs are skipped —
-    // that game's queue list would never serve them. Returns the number of
-    // players queued. When non-null, skippedAtQueueTime is incremented for each
-    // bucket player dropped by the queue-time re-check, the BG-specific veto,
-    // or the off-bracket skip.
+    // that game's queue list would never serve them. Under strict CFBG
+    // EvenTeams (see _evenTeamsStrict), an odd wave (re-validated players plus
+    // uninvited waiters) leaves its newest player unqueued for this pass so no
+    // solo is stranded behind an allowedDiff of 0; the next pass picks them up.
+    // Returns the number of players queued. When non-null, skippedAtQueueTime
+    // is incremented for each bucket player dropped by the queue-time re-check,
+    // the BG-specific veto, or the off-bracket skip (not for the parity trim —
+    // a deferral, not a drop).
     uint32 QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const& bucket,
         Optional<BattlegroundBracketId> liveBracket, uint32* skippedAtQueueTime = nullptr);
 
@@ -192,6 +196,7 @@ private:
     uint32 _initialDelayMs = 0;
     uint32 _warningLeadMs = 60u * 1000u;
     bool _crossFaction = true;
+    bool _evenTeamsStrict = false; // mod-cfbg EvenTeams with threshold 0 (see LoadConfig)
     bool _skipGameMasters = true;
     bool _skipAfk = true;
     std::vector<uint32> _skipAuras; // aura ids that exclude a player from a pass

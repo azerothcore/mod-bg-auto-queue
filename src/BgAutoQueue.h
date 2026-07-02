@@ -105,7 +105,7 @@ private:
         std::vector<ObjectGuid> players;
         uint32 alliance = 0;
         uint32 horde = 0;
-        uint32 minLevel = 0; // bracket level range, used for logging purposes
+        uint32 minLevel = 0; // bracket level range, drives waiter counting and logging
         uint32 maxLevel = 0;
     };
 
@@ -133,24 +133,24 @@ private:
         uint32 horde = 0;
     };
 
-    // Counts uninvited players already sitting in bgTypeId's core queue for this
-    // bracket, split by faction. Scans every solo/premade/cross-faction group
-    // bucket because which bucket a manual queuer lands in depends on whether
-    // mod-cfbg is active. Groups already invited to a forming instance are skipped.
+    // Counts uninvited players already sitting in bgTypeId's core queue, in the
+    // candidate BG's own map-relative bracket(s) spanning [minLevel, maxLevel]
+    // (bracket indices are numbered per map), split by faction. Scans every
+    // solo/premade/cross-faction group bucket because which bucket a manual
+    // queuer lands in depends on whether mod-cfbg is active. Groups already
+    // invited to a forming instance are skipped.
     QueuedWaiters CountUninvitedWaiters(BattlegroundTypeId bgTypeId,
-        BattlegroundBracketId bracketId) const;
+        uint32 minLevel, uint32 maxLevel) const;
 
     // Viability per CrossFaction: cross-faction => total >= 2*min; otherwise
     // each faction tally >= min. Includes uninvited players already queued for
-    // the candidate BG in this bracket, not just the freshly-gathered batch.
-    bool IsViable(Battleground* bgTemplate, BracketBucket const& bucket,
-        BattlegroundBracketId bracketId) const;
+    // the candidate BG at the bucket's levels, not just the freshly-gathered batch.
+    bool IsViable(Battleground* bgTemplate, BracketBucket const& bucket) const;
 
     // Selects the BG for a populated bracket: live-BG reinforcement first,
     // then a not-yet-running BG that already has uninvited queuers, then a
     // random pick from the configured pool with documented fallbacks.
-    BattlegroundTypeId SelectBattlegroundForBracket(BattlegroundBracketId bracketId,
-        BracketBucket const& bucket) const;
+    BattlegroundTypeId SelectBattlegroundForBracket(BracketBucket const& bucket) const;
 
     // Queues every player in the bucket into bgTypeId, then schedules a single
     // queue update for the bracket. Returns the number of players queued. When

@@ -350,13 +350,27 @@ bool BgAutoQueue::BucketFitsLiveBg(Battleground* bg, BracketBucket const& bucket
 }
 
 BgAutoQueue::QueuedWaiters BgAutoQueue::CountUninvitedWaiters(BattlegroundTypeId bgTypeId,
-    BattlegroundBracketId bracketId) const
+    uint32 minLevel, uint32 maxLevel) const
 {
     QueuedWaiters waiters;
 
     BattlegroundQueueTypeId bgQueueTypeId = BattlegroundMgr::BGQueueTypeId(bgTypeId, 0);
     if (bgQueueTypeId == BATTLEGROUND_QUEUE_NONE)
         return waiters;
+
+    Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(bgTypeId);
+    if (!bgTemplate)
+        return waiters;
+
+    // Bracket indices are numbered per map, so the level range must be resolved
+    // against the candidate BG's own map. Brackets are contiguous, so the two
+    // endpoints cover the whole range (0, 1, or 2 distinct ids); a level with no
+    // bracket on this map cannot enter this BG and contributes nothing.
+    std::vector<BattlegroundBracketId> bracketIds;
+    for (uint32 level : { minLevel, maxLevel })
+        if (PvPDifficultyEntry const* entry = GetBattlegroundBracketByLevel(bgTemplate->GetMapId(), level))
+            if (std::find(bracketIds.begin(), bracketIds.end(), entry->GetBracketId()) == bracketIds.end())
+                bracketIds.push_back(entry->GetBracketId());
 
     BattlegroundQueue& bgQueue = sBattlegroundMgr->GetBattlegroundQueue(bgQueueTypeId);
 
@@ -369,30 +383,32 @@ BgAutoQueue::QueuedWaiters BgAutoQueue::CountUninvitedWaiters(BattlegroundTypeId
         BG_QUEUE_CFBG
     };
 
-    for (BattlegroundQueueGroupTypes groupType : WAITER_GROUP_TYPES)
+    for (BattlegroundBracketId bracketId : bracketIds)
     {
-        for (GroupQueueInfo const* gInfo : bgQueue.m_QueuedGroups[bracketId][groupType])
+        for (BattlegroundQueueGroupTypes groupType : WAITER_GROUP_TYPES)
         {
-            if (gInfo->IsInvitedToBGInstanceGUID != 0)
-                continue;
+            for (GroupQueueInfo const* gInfo : bgQueue.m_QueuedGroups[bracketId][groupType])
+            {
+                if (gInfo->IsInvitedToBGInstanceGUID != 0)
+                    continue;
 
-            uint32 const count = static_cast<uint32>(gInfo->Players.size());
-            waiters.total += count;
-            if (gInfo->teamId == TEAM_ALLIANCE)
-                waiters.alliance += count;
-            else
-                waiters.horde += count;
+                uint32 const count = static_cast<uint32>(gInfo->Players.size());
+                waiters.total += count;
+                if (gInfo->teamId == TEAM_ALLIANCE)
+                    waiters.alliance += count;
+                else
+                    waiters.horde += count;
+            }
         }
     }
 
     return waiters;
 }
 
-bool BgAutoQueue::IsViable(Battleground* bgTemplate, BracketBucket const& bucket,
-    BattlegroundBracketId bracketId) const
+bool BgAutoQueue::IsViable(Battleground* bgTemplate, BracketBucket const& bucket) const
 {
     uint32 const minPerTeam = bgTemplate->GetMinPlayersPerTeam();
-    QueuedWaiters const waiters = CountUninvitedWaiters(bgTemplate->GetBgTypeID(), bracketId);
+    QueuedWaiters const waiters = CountUninvitedWaiters(bgTemplate->GetBgTypeID(), bucket.minLevel, bucket.maxLevel);
 
     if (_crossFaction)
         return (bucket.alliance + bucket.horde + waiters.total) >= (2u * minPerTeam);
@@ -401,7 +417,7 @@ bool BgAutoQueue::IsViable(Battleground* bgTemplate, BracketBucket const& bucket
         && (bucket.horde + waiters.horde) >= minPerTeam;
 }
 
-BattlegroundTypeId BgAutoQueue::SelectBattlegroundForBracket(BattlegroundBracketId bracketId, BracketBucket const& bucket) const
+BattlegroundTypeId BgAutoQueue::SelectBattlegroundForBracket(BracketBucket const& bucket) const
 {
     // (a) Live-BG reinforcement (priority; not limited to the pool).
     std::vector<BattlegroundTypeId> liveTypes;
@@ -445,12 +461,12 @@ BattlegroundTypeId BgAutoQueue::SelectBattlegroundForBracket(BattlegroundBracket
         if (!BucketHasAnyFit(bgTypeId, bucket))
             continue;
 
-        QueuedWaiters const waiters = CountUninvitedWaiters(bgTypeId, bracketId);
+        QueuedWaiters const waiters = CountUninvitedWaiters(bgTypeId, bucket.minLevel, bucket.maxLevel);
         if (waiters.total == 0)
             continue;
 
         Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(bgTypeId);
-        if (!bgTemplate || !IsViable(bgTemplate, bucket, bracketId))
+        if (!bgTemplate || !IsViable(bgTemplate, bucket))
             continue;
 
         if (waiters.total > bestWaiters)
@@ -487,7 +503,7 @@ BattlegroundTypeId BgAutoQueue::SelectBattlegroundForBracket(BattlegroundBracket
     for (BattlegroundTypeId bgTypeId : candidates)
     {
         Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(bgTypeId);
-        if (bgTemplate && IsViable(bgTemplate, bucket, bracketId))
+        if (bgTemplate && IsViable(bgTemplate, bucket))
             viable.push_back(bgTypeId);
     }
 
@@ -627,7 +643,7 @@ BgAutoQueue::QueuePassResult BgAutoQueue::RunQueuePass()
 
     for (auto const& [bracketId, bucket] : buckets)
     {
-        BattlegroundTypeId bgTypeId = SelectBattlegroundForBracket(bracketId, bucket);
+        BattlegroundTypeId bgTypeId = SelectBattlegroundForBracket(bucket);
         if (bgTypeId == BATTLEGROUND_TYPE_NONE)
         {
             LOG_DEBUG("module", "mod-bg-auto-queue: bracket {} has no eligible battleground, skipping.", static_cast<uint32>(bracketId));

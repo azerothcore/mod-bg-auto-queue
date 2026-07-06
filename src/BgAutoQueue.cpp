@@ -227,10 +227,12 @@ void BgAutoQueue::ResolvePool()
         }
 
         // Runtime disables (`.reload disables` after startup) keep the
-        // template; the selection tiers skip such entries, so tell the
-        // operator instead of letting `.bgevents run` blame player levels.
+        // template, so the no-template path above does not catch them.
         if (sDisableMgr->IsDisabledFor(DISABLE_TYPE_BATTLEGROUND, bgTypeId, nullptr))
-            poolLog(Acore::StringFormat("BgAutoQueue.Pool entry {} is disabled in the `disables` table; selection will skip it.", static_cast<uint32>(bgTypeId)));
+        {
+            poolLog(Acore::StringFormat("BgAutoQueue.Pool entry {} is disabled in the `disables` table, ignoring.", static_cast<uint32>(bgTypeId)));
+            continue;
+        }
 
         _pool.push_back(bgTypeId);
     }
@@ -492,7 +494,9 @@ BgAutoQueue::QueuedWaiters BgAutoQueue::CountUninvitedWaitersInBracket(Battlegro
                             "counts and must leave and re-join the queue (or log out).");
                     _staleQueueWarnLogged = true;
                 }
-                continue;
+                // Nothing in a non-read bucket is counted, and one uninvited
+                // entry suffices for the diagnostic, so skip the rest.
+                break;
             }
 
             if (_crossFaction && !_cfbgEnabled && !_matcherWarnLogged
@@ -923,6 +927,15 @@ void BgAutoQueue::UpdatePendingDrains(uint32 diff)
 
     for (auto itr = _pendingDrains.begin(); itr != _pendingDrains.end();)
     {
+        // The core's scheduled queue-update path has no disable check, so
+        // nudging a runtime-disabled battleground could still pop instances.
+        // Queueing players into it after a re-enable re-registers the drain.
+        if (sDisableMgr->IsDisabledFor(DISABLE_TYPE_BATTLEGROUND, itr->bgTypeId, nullptr))
+        {
+            itr = _pendingDrains.erase(itr);
+            continue;
+        }
+
         Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(itr->bgTypeId);
         PvPDifficultyEntry const* bracketEntry = bgTemplate
             ? GetBattlegroundBracketById(bgTemplate->GetMapId(), itr->bracketId)

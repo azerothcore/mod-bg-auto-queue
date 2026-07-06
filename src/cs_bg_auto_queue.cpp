@@ -118,10 +118,10 @@ private:
         }
 
         if (result.bracketsWithoutBg > 0)
-            handler->PSendSysMessage("  no eligible battleground for their level: {} bracket(s)", result.bracketsWithoutBg);
+            handler->PSendSysMessage("  no eligible battleground (level range, disables, or empty pool): {} bracket(s)", result.bracketsWithoutBg);
 
         if (result.skippedAtQueueTime > 0)
-            handler->PSendSysMessage("  dropped at queue time (state change, veto, or off-bracket): {} player(s)", result.skippedAtQueueTime);
+            handler->PSendSysMessage("  dropped at queue time (state change, veto, or level/bracket mismatch): {} player(s)", result.skippedAtQueueTime);
     }
 };
 

@@ -47,6 +47,12 @@ namespace
         BATTLEGROUND_IC
     };
 
+    // How often UpdatePendingDrains re-checks queued-into brackets for a
+    // backlog worth another instance. Cheap (a few queue-list scans), and one
+    // extra instance can pop per check, so a mass batch drains within
+    // seconds instead of one instance per 45-minute pass.
+    constexpr uint32 BG_AUTO_QUEUE_DRAIN_CHECK_MS = 5000;
+
     // default for BgAutoQueue.BroadcastMessage config
     constexpr char const* BG_AUTO_QUEUE_DEFAULT_BROADCAST =
         "A Battleground event is starting shortly. Type .bgevents off to opt "
@@ -78,7 +84,7 @@ void BgAutoQueue::LoadConfig()
     std::string const poolStr = sConfigMgr->GetOption<std::string>("BgAutoQueue.Pool", "2,3,7");
     for (std::string_view token : Acore::Tokenize(poolStr, ',', false))
     {
-        Optional<uint32> value = Acore::StringTo<uint32>(token);
+        Optional<uint32> value = Acore::StringTo<uint32>(Acore::String::Trim(std::string(token)));
         if (!value)
         {
             LOG_WARN("module", "BgAutoQueue.Pool entry '{}' is not a valid number, ignoring.", token);
@@ -96,16 +102,30 @@ void BgAutoQueue::LoadConfig()
     }
 
     if (_poolRaw.empty())
-        LOG_WARN("module", "BgAutoQueue.Pool is empty; the random pick is disabled (only live-BG reinforcement can queue players).");
+        LOG_WARN("module", "BgAutoQueue.Pool is empty; the random pick and waiter reinforcement are disabled (only live-battleground reinforcement can queue players).");
+
+    // Timers are stored in uint32 milliseconds; clamp instead of silently
+    // wrapping (a wrapped Interval can land in the seconds range and turn the
+    // module into a continuous mass-queue loop).
+    constexpr uint64 maxTimerMs = std::numeric_limits<uint32>::max();
 
     uint32 const intervalMin = sConfigMgr->GetOption<uint32>("BgAutoQueue.Interval", 45);
-    _intervalMs = intervalMin * 60u * 1000u;
+    uint64 const intervalMs = uint64(intervalMin) * 60 * 1000;
+    if (intervalMs > maxTimerMs)
+        LOG_WARN("module", "BgAutoQueue.Interval ({} min) exceeds the supported maximum, clamping to {} min.", intervalMin, maxTimerMs / (60 * 1000));
+    _intervalMs = static_cast<uint32>(std::min(intervalMs, maxTimerMs));
 
     uint32 const initialDelaySec = sConfigMgr->GetOption<uint32>("BgAutoQueue.InitialDelay", 0);
-    _initialDelayMs = initialDelaySec * 1000u;
+    uint64 const initialDelayMs = uint64(initialDelaySec) * 1000;
+    if (initialDelayMs > maxTimerMs)
+        LOG_WARN("module", "BgAutoQueue.InitialDelay ({} s) exceeds the supported maximum, clamping to {} s.", initialDelaySec, maxTimerMs / 1000);
+    _initialDelayMs = static_cast<uint32>(std::min(initialDelayMs, maxTimerMs));
 
     uint32 const warningLeadSec = sConfigMgr->GetOption<uint32>("BgAutoQueue.WarningLeadTime", 60);
-    _warningLeadMs = warningLeadSec * 1000u;
+    uint64 const warningLeadMs = uint64(warningLeadSec) * 1000;
+    if (warningLeadMs > maxTimerMs)
+        LOG_WARN("module", "BgAutoQueue.WarningLeadTime ({} s) exceeds the supported maximum, clamping to {} s.", warningLeadSec, maxTimerMs / 1000);
+    _warningLeadMs = static_cast<uint32>(std::min(warningLeadMs, maxTimerMs));
 
     if (_intervalMs > 0 && _warningLeadMs >= _intervalMs)
         LOG_WARN("module", "BgAutoQueue.WarningLeadTime ({} s) >= Interval ({} min); the warning will not fire.", warningLeadSec, intervalMin);
@@ -115,13 +135,22 @@ void BgAutoQueue::LoadConfig()
 
     _crossFaction     = sConfigMgr->GetOption<bool>("BgAutoQueue.CrossFaction", true);
 
-    // Mirror mod-cfbg's defaults (CFBG.cpp LoadConfig). Only CFBG on + EvenTeams
-    // on + threshold 0 pins CFBG's allowedDiff to 0 in both match formation and
-    // reinforcement; every other combination tolerates odd totals, so the parity
-    // trim in QueueBucket self-disables (including installs without mod-cfbg).
-    _evenTeamsStrict = sConfigMgr->GetOption<bool>("CFBG.Enable", false)
-        && sConfigMgr->GetOption<bool>("CFBG.EvenTeams.Enabled", false)
-        && sConfigMgr->GetOption<uint32>("CFBG.EvenTeams.MaxPlayersThreshold", 0) == 0;
+    // Mirror mod-cfbg's config (CFBG.cpp LoadConfig; showLogs=false because
+    // absent CFBG.* keys are the normal state on installs without mod-cfbg).
+    // While CFBG.Enable is on, mod-cfbg routes every non-rated queue entry
+    // through the cross-faction bucket (which drives waiter counting) and its
+    // EvenTeams match formation pins allowedDiff to 0 regardless of
+    // MaxPlayersThreshold — the threshold only relaxes reinforcement of games
+    // that already reached threshold*2 — so the parity trim in QueueBucket
+    // arms on formation strictness alone.
+    _cfbgEnabled = sConfigMgr->GetOption<bool>("CFBG.Enable", false, false);
+    _evenTeamsStrict = _cfbgEnabled
+        && sConfigMgr->GetOption<bool>("CFBG.EvenTeams.Enabled", false, false);
+
+    if (_cfbgEnabled && !_crossFaction)
+        LOG_WARN("module", "mod-bg-auto-queue: CFBG.Enable = 1 but BgAutoQueue.CrossFaction = 0. "
+            "mod-cfbg fills both teams from the total player count, so per-faction viability "
+            "under-queues; set BgAutoQueue.CrossFaction = 1 while mod-cfbg is active.");
 
     _skipGameMasters  = sConfigMgr->GetOption<bool>("BgAutoQueue.SkipGameMasters", true);
     _skipAfk          = sConfigMgr->GetOption<bool>("BgAutoQueue.SkipAFK", true);
@@ -142,13 +171,19 @@ void BgAutoQueue::LoadConfig()
     }
 
     // Reset timing on (re)load. Reload re-applies InitialDelay — accepted.
-    _elapsedMs         = 0;
-    _warningSent       = false;
-    _firstPass         = true;
-    _matcherWarnLogged = false;
+    // _pendingDrains survives a reload on purpose: it only nudges the core
+    // queue to serve players a previous pass already queued, and every entry
+    // is re-validated against the current templates before each nudge.
+    _elapsedMs            = 0;
+    _warningSent          = false;
+    _firstPass            = true;
+    _matcherWarnLogged    = false;
+    _staleQueueWarnLogged = false;
+    _deserterWarnLogged   = false;
+    _poolResolveLogged    = false;
 
-    LOG_INFO("module", "mod-bg-auto-queue: enabled={}, levels=[{}-{}], pool size={}, interval={} min, initialDelay={} s, warningLead={} s, crossFaction={}, evenTeamsStrict={}, skipGM={}, skipAFK={}, skipAuras={}.",
-        _enabled, _levelMin, _levelMax, _poolRaw.size(), intervalMin, initialDelaySec, warningLeadSec, _crossFaction, _evenTeamsStrict, _skipGameMasters, _skipAfk, _skipAuras.size());
+    LOG_INFO("module", "mod-bg-auto-queue: enabled={}, levels=[{}-{}], configured pool size={}, interval={} min, initialDelay={} s, warningLead={} s, crossFaction={}, cfbg={}, evenTeamsStrict={}, skipGM={}, skipAFK={}, skipAuras={}.",
+        _enabled, _levelMin, _levelMax, _poolRaw.size(), intervalMin, initialDelaySec, warningLeadSec, _crossFaction, _cfbgEnabled, _evenTeamsStrict, _skipGameMasters, _skipAfk, _skipAuras.size());
 
     // Opt-out is stored via the core PlayerSettings system, which only persists
     // across logins when EnablePlayerSettings is on. Without it, .bgevents
@@ -161,19 +196,41 @@ void BgAutoQueue::LoadConfig()
 
 void BgAutoQueue::ResolvePool()
 {
+    // First resolve after a config load reports at WARN so the operator sees
+    // rejects with stock log levels; ResolvePool runs every pass, so later
+    // repeats drop to DEBUG.
+    bool const firstResolve = !_poolResolveLogged;
+    auto poolLog = [firstResolve](std::string const& message)
+    {
+        if (firstResolve)
+            LOG_WARN("module", "{}", message);
+        else
+            LOG_DEBUG("module", "{}", message);
+    };
+
     _pool.clear();
     for (BattlegroundTypeId bgTypeId : _poolRaw)
     {
         Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(bgTypeId);
         if (!bgTemplate)
         {
-            LOG_DEBUG("module", "BgAutoQueue.Pool entry {} has no battleground template, ignoring.", static_cast<uint32>(bgTypeId));
+            // A battleground disabled in the `disables` table at startup gets
+            // no template at all, so this path covers both bad IDs and disables.
+            poolLog(Acore::StringFormat("BgAutoQueue.Pool entry {} has no battleground template (unknown ID, or disabled in the `disables` table), ignoring.", static_cast<uint32>(bgTypeId)));
             continue;
         }
 
         if (bgTemplate->isArena())
         {
-            LOG_DEBUG("module", "BgAutoQueue.Pool entry {} is an arena (unsupported), ignoring.", static_cast<uint32>(bgTypeId));
+            poolLog(Acore::StringFormat("BgAutoQueue.Pool entry {} is an arena (unsupported), ignoring.", static_cast<uint32>(bgTypeId)));
+            continue;
+        }
+
+        // Runtime disables (`.reload disables` after startup) keep the
+        // template, so the no-template path above does not catch them.
+        if (sDisableMgr->IsDisabledFor(DISABLE_TYPE_BATTLEGROUND, bgTypeId, nullptr))
+        {
+            poolLog(Acore::StringFormat("BgAutoQueue.Pool entry {} is disabled in the `disables` table, ignoring.", static_cast<uint32>(bgTypeId)));
             continue;
         }
 
@@ -181,7 +238,12 @@ void BgAutoQueue::ResolvePool()
     }
 
     if (_pool.empty() && !_poolRaw.empty())
-        LOG_DEBUG("module", "BgAutoQueue.Pool has no usable battlegrounds against the current templates; the random pick is disabled.");
+        poolLog("BgAutoQueue.Pool has no usable battlegrounds against the current templates; the random pick and waiter reinforcement are disabled (only live-battleground reinforcement can queue players).");
+
+    if (firstResolve)
+        LOG_INFO("module", "mod-bg-auto-queue: pool resolved: {} usable of {} configured entries.", _pool.size(), _poolRaw.size());
+
+    _poolResolveLogged = true;
 }
 
 bool BgAutoQueue::IsOptedOut(Player* player) const
@@ -266,8 +328,8 @@ bool BgAutoQueue::IsEligible(Player* player, SkipReason* reason) const
         return fail(SkipReason::AlreadyQueued);
     }
 
-    // Deserter check via any standard template (WSG).
-    if (Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(BATTLEGROUND_WS))
+    // Deserter/permission check via any normal-BG template.
+    if (Battleground* bgTemplate = GetDeserterCheckTemplate())
     {
         if (!player->CanJoinToBattleground(bgTemplate))
         {
@@ -319,6 +381,23 @@ bool BgAutoQueue::IsEligible(Player* player, SkipReason* reason) const
     return true;
 }
 
+Battleground* BgAutoQueue::GetDeserterCheckTemplate() const
+{
+    // CanJoinToBattleground only reads the template's arena/RB type, which is
+    // identical for every normal battleground, so any existing template works.
+    for (BattlegroundTypeId bgTypeId : BG_NORMAL_TYPES)
+        if (Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(bgTypeId))
+            return bgTemplate;
+
+    if (!_deserterWarnLogged)
+    {
+        LOG_WARN("module", "mod-bg-auto-queue: no normal battleground template exists; the deserter/permission eligibility check is skipped.");
+        _deserterWarnLogged = true;
+    }
+
+    return nullptr;
+}
+
 bool BgAutoQueue::CanEnter(Player* player, BattlegroundTypeId bgTypeId) const
 {
     if (!player)
@@ -337,9 +416,9 @@ bool BgAutoQueue::CanEnter(Player* player, BattlegroundTypeId bgTypeId) const
 
 bool BgAutoQueue::BucketHasAnyFit(BattlegroundTypeId bgTypeId, BracketBucket const& bucket) const
 {
-    for (ObjectGuid guid : bucket.players)
+    for (BucketMember const& member : bucket.players)
     {
-        Player* player = ObjectAccessor::FindPlayer(guid);
+        Player* player = ObjectAccessor::FindPlayer(member.guid);
         if (player && CanEnter(player, bgTypeId))
             return true;
     }
@@ -350,9 +429,9 @@ bool BgAutoQueue::BucketHasAnyFit(BattlegroundTypeId bgTypeId, BracketBucket con
 bool BgAutoQueue::BucketFitsLiveBg(Battleground* bg, BracketBucket const& bucket) const
 {
     BattlegroundTypeId const bgTypeId = bg->GetBgTypeID();
-    for (ObjectGuid guid : bucket.players)
+    for (BucketMember const& member : bucket.players)
     {
-        Player* player = ObjectAccessor::FindPlayer(guid);
+        Player* player = ObjectAccessor::FindPlayer(member.guid);
         if (!player || !player->GetBGAccessByLevel(bgTypeId))
             continue;
 
@@ -364,14 +443,89 @@ bool BgAutoQueue::BucketFitsLiveBg(Battleground* bg, BracketBucket const& bucket
     return false;
 }
 
-BgAutoQueue::QueuedWaiters BgAutoQueue::CountUninvitedWaiters(BattlegroundTypeId bgTypeId,
-    uint32 minLevel, uint32 maxLevel) const
+BgAutoQueue::QueuedWaiters BgAutoQueue::CountUninvitedWaitersInBracket(BattlegroundTypeId bgTypeId,
+    BattlegroundBracketId bracketId) const
 {
     QueuedWaiters waiters;
 
     BattlegroundQueueTypeId bgQueueTypeId = BattlegroundMgr::BGQueueTypeId(bgTypeId, 0);
     if (bgQueueTypeId == BATTLEGROUND_QUEUE_NONE)
         return waiters;
+
+    BattlegroundQueue& bgQueue = sBattlegroundMgr->GetBattlegroundQueue(bgQueueTypeId);
+
+    static constexpr BattlegroundQueueGroupTypes WAITER_GROUP_TYPES[] =
+    {
+        BG_QUEUE_PREMADE_ALLIANCE,
+        BG_QUEUE_PREMADE_HORDE,
+        BG_QUEUE_NORMAL_ALLIANCE,
+        BG_QUEUE_NORMAL_HORDE,
+        BG_QUEUE_CFBG
+    };
+
+    for (BattlegroundQueueGroupTypes groupType : WAITER_GROUP_TYPES)
+    {
+        // mod-cfbg serves only BG_QUEUE_CFBG while enabled; stock matching
+        // serves only the premade/faction buckets. Entries on the inactive
+        // side (queued before a CFBG.Enable flip + reload) can never pop, so
+        // they must not count as waiters — warn instead, with the diagnosis
+        // matching the direction of the flip.
+        bool const matcherReads = _cfbgEnabled == (groupType == BG_QUEUE_CFBG);
+
+        for (GroupQueueInfo const* gInfo : bgQueue.m_QueuedGroups[bracketId][groupType])
+        {
+            if (gInfo->IsInvitedToBGInstanceGUID != 0)
+                continue;
+
+            if (!matcherReads)
+            {
+                if (!_staleQueueWarnLogged)
+                {
+                    if (_cfbgEnabled)
+                        LOG_WARN("module", "mod-bg-auto-queue: uninvited players sit in premade/faction "
+                            "queue buckets that the cross-faction matcher (CFBG.Enable = 1) never reads. "
+                            "They were queued before mod-cfbg was enabled and can never be invited; they "
+                            "are excluded from viability counts and must leave and re-join the queue "
+                            "(or log out).");
+                    else
+                        LOG_WARN("module", "mod-bg-auto-queue: uninvited players sit in the cross-faction "
+                            "queue bucket while CFBG.Enable is 0/absent. They were queued before mod-cfbg "
+                            "was disabled and can never be invited; they are excluded from viability "
+                            "counts and must leave and re-join the queue (or log out).");
+                    _staleQueueWarnLogged = true;
+                }
+                // Nothing in a non-read bucket is counted, and one uninvited
+                // entry suffices for the diagnostic, so skip the rest.
+                break;
+            }
+
+            if (_crossFaction && !_cfbgEnabled && !_matcherWarnLogged
+                && (groupType == BG_QUEUE_NORMAL_ALLIANCE || groupType == BG_QUEUE_NORMAL_HORDE))
+            {
+                LOG_WARN("module", "mod-bg-auto-queue: BgAutoQueue.CrossFaction = 1 but uninvited "
+                    "players sit in a faction-specific queue bucket, so no cross-faction matcher "
+                    "(e.g. mod-cfbg) appears to be active. Total-based viability can queue "
+                    "faction-lopsided batches the core queue never pops. Set "
+                    "BgAutoQueue.CrossFaction = 0 on a stock core.");
+                _matcherWarnLogged = true;
+            }
+
+            uint32 const count = static_cast<uint32>(gInfo->Players.size());
+            waiters.total += count;
+            if (gInfo->RealTeamID == TEAM_ALLIANCE)
+                waiters.alliance += count;
+            else
+                waiters.horde += count;
+        }
+    }
+
+    return waiters;
+}
+
+BgAutoQueue::QueuedWaiters BgAutoQueue::CountUninvitedWaiters(BattlegroundTypeId bgTypeId,
+    uint32 minLevel, uint32 maxLevel) const
+{
+    QueuedWaiters waiters;
 
     Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(bgTypeId);
     if (!bgTemplate)
@@ -387,48 +541,53 @@ BgAutoQueue::QueuedWaiters BgAutoQueue::CountUninvitedWaiters(BattlegroundTypeId
             if (std::find(bracketIds.begin(), bracketIds.end(), entry->GetBracketId()) == bracketIds.end())
                 bracketIds.push_back(entry->GetBracketId());
 
-    BattlegroundQueue& bgQueue = sBattlegroundMgr->GetBattlegroundQueue(bgQueueTypeId);
-
-    static constexpr BattlegroundQueueGroupTypes WAITER_GROUP_TYPES[] =
-    {
-        BG_QUEUE_PREMADE_ALLIANCE,
-        BG_QUEUE_PREMADE_HORDE,
-        BG_QUEUE_NORMAL_ALLIANCE,
-        BG_QUEUE_NORMAL_HORDE,
-        BG_QUEUE_CFBG
-    };
-
     for (BattlegroundBracketId bracketId : bracketIds)
     {
-        for (BattlegroundQueueGroupTypes groupType : WAITER_GROUP_TYPES)
-        {
-            for (GroupQueueInfo const* gInfo : bgQueue.m_QueuedGroups[bracketId][groupType])
-            {
-                if (gInfo->IsInvitedToBGInstanceGUID != 0)
-                    continue;
-
-                if (_crossFaction && !_matcherWarnLogged
-                    && (groupType == BG_QUEUE_NORMAL_ALLIANCE || groupType == BG_QUEUE_NORMAL_HORDE))
-                {
-                    LOG_WARN("module", "mod-bg-auto-queue: BgAutoQueue.CrossFaction = 1 but uninvited "
-                        "players sit in a faction-specific queue bucket, so no cross-faction matcher "
-                        "(e.g. mod-cfbg) appears to be active. Total-based viability can queue "
-                        "faction-lopsided batches the core queue never pops. Set "
-                        "BgAutoQueue.CrossFaction = 0 on a stock core.");
-                    _matcherWarnLogged = true;
-                }
-
-                uint32 const count = static_cast<uint32>(gInfo->Players.size());
-                waiters.total += count;
-                if (gInfo->RealTeamID == TEAM_ALLIANCE)
-                    waiters.alliance += count;
-                else
-                    waiters.horde += count;
-            }
-        }
+        QueuedWaiters const bracketWaiters = CountUninvitedWaitersInBracket(bgTypeId, bracketId);
+        waiters.total += bracketWaiters.total;
+        waiters.alliance += bracketWaiters.alliance;
+        waiters.horde += bracketWaiters.horde;
     }
 
     return waiters;
+}
+
+std::vector<BgAutoQueue::BracketPartition> BgAutoQueue::PartitionByCandidateBracket(Battleground* bgTemplate,
+    BracketBucket const& bucket) const
+{
+    std::vector<BracketPartition> partitions;
+
+    for (BucketMember const& member : bucket.players)
+    {
+        // Mirror the queue-time per-player gates: the battleground_template
+        // level window (a template, so GetMin/MaxLevel are the DB values) and
+        // the DBC bracket lookup.
+        if (member.level < bgTemplate->GetMinLevel() || member.level > bgTemplate->GetMaxLevel())
+            continue;
+
+        PvPDifficultyEntry const* entry = GetBattlegroundBracketByLevel(bgTemplate->GetMapId(), member.level);
+        if (!entry)
+            continue;
+
+        auto itr = std::find_if(partitions.begin(), partitions.end(),
+            [entry](BracketPartition const& partition)
+            {
+                return partition.bracket == entry;
+            });
+        if (itr == partitions.end())
+        {
+            partitions.push_back({ entry, 0, 0, 0 });
+            itr = std::prev(partitions.end());
+        }
+
+        ++itr->total;
+        if (member.team == TEAM_ALLIANCE)
+            ++itr->alliance;
+        else
+            ++itr->horde;
+    }
+
+    return partitions;
 }
 
 uint32 BgAutoQueue::GetEffectiveMinPlayersPerTeam(Battleground* bgTemplate, BracketBucket const& bucket) const
@@ -445,14 +604,30 @@ uint32 BgAutoQueue::GetEffectiveMinPlayersPerTeam(Battleground* bgTemplate, Brac
 
 bool BgAutoQueue::IsViable(Battleground* bgTemplate, BracketBucket const& bucket) const
 {
-    uint32 const minPerTeam = GetEffectiveMinPlayersPerTeam(bgTemplate, bucket);
-    QueuedWaiters const waiters = CountUninvitedWaiters(bgTemplate->GetBgTypeID(), bucket.minLevel, bucket.maxLevel);
+    // Core matching pops strictly per bracket_id, so every non-empty partition
+    // must reach the minimum on its own — a pooled bucket total can look
+    // viable while each split bracket stays below minimum forever (AV's
+    // shifted brackets straddle the reference buckets).
+    std::vector<BracketPartition> const partitions = PartitionByCandidateBracket(bgTemplate, bucket);
+    if (partitions.empty())
+        return false;
 
-    if (_crossFaction)
-        return (bucket.alliance + bucket.horde + waiters.total) >= (2u * minPerTeam);
+    for (BracketPartition const& partition : partitions)
+    {
+        uint32 const minPerTeam = ::GetMinPlayersPerTeam(bgTemplate, partition.bracket);
+        QueuedWaiters const waiters = CountUninvitedWaitersInBracket(bgTemplate->GetBgTypeID(), partition.bracket->GetBracketId());
 
-    return (bucket.alliance + waiters.alliance) >= minPerTeam
-        && (bucket.horde + waiters.horde) >= minPerTeam;
+        if (_crossFaction)
+        {
+            if (partition.total + waiters.total < 2u * minPerTeam)
+                return false;
+        }
+        else if (partition.alliance + waiters.alliance < minPerTeam
+            || partition.horde + waiters.horde < minPerTeam)
+            return false;
+    }
+
+    return true;
 }
 
 BattlegroundTypeId BgAutoQueue::SelectBattlegroundForBracket(BracketBucket const& bucket,
@@ -491,12 +666,15 @@ BattlegroundTypeId BgAutoQueue::SelectBattlegroundForBracket(BracketBucket const
         return bgTypeId;
     }
 
-    // (a2) Prefer a not-yet-running BG that already has uninvited queuers, so a
+    // (a2) Prefer the pool candidate that already has uninvited queuers, so a
     // manual queuer's chosen BG is reinforced instead of bypassed. Among viable
-    // candidates pick the one closest to popping (most waiters); ties at random.
+    // candidates pick the one closest to popping (most waiters); ties at
+    // random. Restricted to the configured pool: otherwise a single manual
+    // queuer could steer every cycle's mass-queue into a battleground the
+    // operator deliberately excluded.
     std::vector<BattlegroundTypeId> waiterLeaders;
     uint32 bestWaiters = 0;
-    for (BattlegroundTypeId bgTypeId : BG_NORMAL_TYPES)
+    for (BattlegroundTypeId bgTypeId : _pool)
     {
         if (sDisableMgr->IsDisabledFor(DISABLE_TYPE_BATTLEGROUND, bgTypeId, nullptr))
             continue;
@@ -590,9 +768,9 @@ uint32 BgAutoQueue::QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const
     // is safe: both run inside this one synchronous call, no tick boundary.
     std::vector<std::pair<Player*, PvPDifficultyEntry const*>> verified;
 
-    for (ObjectGuid guid : bucket.players)
+    for (BucketMember const& member : bucket.players)
     {
-        Player* player = ObjectAccessor::FindPlayer(guid);
+        Player* player = ObjectAccessor::FindPlayer(member.guid);
         if (!player)
             continue;
 
@@ -609,6 +787,17 @@ uint32 BgAutoQueue::QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const
         if (!sScriptMgr->OnPlayerCanJoinInBattlegroundQueue(player, ObjectGuid::Empty, bgTypeId, 0, err))
         {
             LOG_DEBUG("module", "mod-bg-auto-queue: skip {}: OnPlayerCanJoinInBattlegroundQueue veto.", player->GetName());
+            if (skippedAtQueueTime)
+                ++*skippedAtQueueTime;
+            continue;
+        }
+
+        // The core join handler refuses players outside the
+        // battleground_template level window — a free-form DB range distinct
+        // from the DBC bracket below, so operators can restrict a BG to a
+        // narrower range than its brackets.
+        if (!player->GetBGAccessByLevel(bgTypeId))
+        {
             if (skippedAtQueueTime)
                 ++*skippedAtQueueTime;
             continue;
@@ -635,16 +824,43 @@ uint32 BgAutoQueue::QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const
         verified.push_back({ player, bracketEntry });
     }
 
-    // Strict EvenTeams (allowedDiff 0) can never invite an odd total: one solo
-    // would be stranded until an external parity break. Leave the newest
-    // unqueued instead; the next pass picks them up.
-    if (_crossFaction && _evenTeamsStrict && !verified.empty())
+    // Strict EvenTeams (formation allowedDiff 0) can never invite an odd count
+    // from one queue list: one solo would be stranded until an external parity
+    // break. Matching pops per bracket, so parity is enforced per bracket
+    // (global evenness of a split wave guarantees nothing); the odd bracket's
+    // newest player is left unqueued and picked up by the next pass. Live-BG
+    // reinforcement is exempt: how many players the live game absorbs depends
+    // on its own team imbalance, and trimming there strands a player exactly
+    // when that imbalance is odd (the routine post-leaver state).
+    if (_evenTeamsStrict && !liveBracket && !verified.empty())
     {
-        QueuedWaiters const waiters = CountUninvitedWaiters(bgTypeId, bucket.minLevel, bucket.maxLevel);
-        if ((verified.size() + waiters.total) % 2 != 0)
+        std::vector<BattlegroundBracketId> trimBrackets;
+        for (auto const& [player, bracketEntry] : verified)
+            if (std::find(trimBrackets.begin(), trimBrackets.end(), bracketEntry->GetBracketId()) == trimBrackets.end())
+                trimBrackets.push_back(bracketEntry->GetBracketId());
+
+        for (BattlegroundBracketId trimBracket : trimBrackets)
         {
-            LOG_DEBUG("module", "mod-bg-auto-queue: parity trim: leaving {} unqueued to keep the wave even for strict EvenTeams.", verified.back().first->GetName());
-            verified.pop_back();
+            size_t const bracketCount = std::count_if(verified.begin(), verified.end(),
+                [trimBracket](std::pair<Player*, PvPDifficultyEntry const*> const& entry)
+                {
+                    return entry.second->GetBracketId() == trimBracket;
+                });
+
+            QueuedWaiters const waiters = CountUninvitedWaitersInBracket(bgTypeId, trimBracket);
+            if ((bracketCount + waiters.total) % 2 == 0)
+                continue;
+
+            for (auto itr = verified.rbegin(); itr != verified.rend(); ++itr)
+            {
+                if (itr->second->GetBracketId() != trimBracket)
+                    continue;
+
+                LOG_DEBUG("module", "mod-bg-auto-queue: parity trim: leaving {} unqueued to keep bracket {} even for strict EvenTeams.",
+                    itr->first->GetName(), static_cast<uint32>(trimBracket));
+                verified.erase(std::next(itr).base());
+                break;
+            }
         }
     }
 
@@ -675,13 +891,82 @@ uint32 BgAutoQueue::QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const
     }
 
     // One queue update per distinct bracket queued into, not once per player.
+    // The bracket is also registered for draining: core creates at most one
+    // new instance per queue update, so a batch larger than one instance
+    // needs follow-up updates (see UpdatePendingDrains).
     for (BattlegroundBracketId scheduledBracket : scheduledBrackets)
     {
         sBattlegroundMgr->ScheduleQueueUpdate(0, 0, bgQueueTypeId, bgTypeId, scheduledBracket);
+        RegisterPendingDrain(bgQueueTypeId, bgTypeId, scheduledBracket);
         LOG_DEBUG("module", "mod-bg-auto-queue: scheduled queue update for bgTypeId {} bracket {}.", static_cast<uint32>(bgTypeId), static_cast<uint32>(scheduledBracket));
     }
 
     return queued;
+}
+
+void BgAutoQueue::RegisterPendingDrain(BattlegroundQueueTypeId queueTypeId,
+    BattlegroundTypeId bgTypeId, BattlegroundBracketId bracketId)
+{
+    for (PendingDrain const& drain : _pendingDrains)
+        if (drain.queueTypeId == queueTypeId && drain.bgTypeId == bgTypeId && drain.bracketId == bracketId)
+            return;
+
+    _pendingDrains.push_back({ queueTypeId, bgTypeId, bracketId });
+}
+
+void BgAutoQueue::UpdatePendingDrains(uint32 diff)
+{
+    if (_pendingDrains.empty())
+        return;
+
+    _drainTimerMs += diff;
+    if (_drainTimerMs < BG_AUTO_QUEUE_DRAIN_CHECK_MS)
+        return;
+
+    _drainTimerMs = 0;
+
+    for (auto itr = _pendingDrains.begin(); itr != _pendingDrains.end();)
+    {
+        // The core's scheduled queue-update path has no disable check, so
+        // nudging a runtime-disabled battleground could still pop instances.
+        // Queueing players into it after a re-enable re-registers the drain.
+        if (sDisableMgr->IsDisabledFor(DISABLE_TYPE_BATTLEGROUND, itr->bgTypeId, nullptr))
+        {
+            itr = _pendingDrains.erase(itr);
+            continue;
+        }
+
+        Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(itr->bgTypeId);
+        PvPDifficultyEntry const* bracketEntry = bgTemplate
+            ? GetBattlegroundBracketById(bgTemplate->GetMapId(), itr->bracketId)
+            : nullptr;
+
+        uint32 const minPerTeam = bracketEntry ? ::GetMinPlayersPerTeam(bgTemplate, bracketEntry) : 0;
+        if (!minPerTeam)
+        {
+            itr = _pendingDrains.erase(itr);
+            continue;
+        }
+
+        // Drop the entry once the bracket can no longer fill another instance;
+        // below that, invite declines and manual joins re-trigger the core
+        // queue on their own.
+        QueuedWaiters const waiters = CountUninvitedWaitersInBracket(itr->bgTypeId, itr->bracketId);
+        bool const canPop = _crossFaction
+            ? waiters.total >= 2u * minPerTeam
+            : (waiters.alliance >= minPerTeam && waiters.horde >= minPerTeam);
+
+        if (!canPop)
+        {
+            itr = _pendingDrains.erase(itr);
+            continue;
+        }
+
+        sBattlegroundMgr->ScheduleQueueUpdate(0, 0, itr->queueTypeId, itr->bgTypeId, itr->bracketId);
+        LOG_DEBUG("module", "mod-bg-auto-queue: drain: re-scheduled queue update for bgTypeId {} bracket {} ({} uninvited waiter(s)).",
+            static_cast<uint32>(itr->bgTypeId), static_cast<uint32>(itr->bracketId), waiters.total);
+        ++itr;
+    }
 }
 
 BgAutoQueue::QueuePassResult BgAutoQueue::RunQueuePass()
@@ -715,11 +1000,7 @@ BgAutoQueue::QueuePassResult BgAutoQueue::RunQueuePass()
         BracketBucket& bucket = buckets[bracketEntry->GetBracketId()];
         bucket.minLevel = bracketEntry->minLevel;
         bucket.maxLevel = bracketEntry->maxLevel;
-        bucket.players.push_back(player->GetGUID());
-        if (player->GetTeamId() == TEAM_ALLIANCE)
-            ++bucket.alliance;
-        else
-            ++bucket.horde;
+        bucket.players.push_back({ player->GetGUID(), static_cast<uint8>(player->GetLevel()), player->GetTeamId() });
     }
 
     for (auto const& [bracketId, bucket] : buckets)
@@ -756,6 +1037,10 @@ BgAutoQueue::QueuePassResult BgAutoQueue::RunQueuePass()
 
 void BgAutoQueue::Update(uint32 diff)
 {
+    // Before the Enable/Interval gate: a `.bgevents run` backlog must drain
+    // even while the periodic schedule is off.
+    UpdatePendingDrains(diff);
+
     if (!_enabled || _intervalMs == 0)
         return;
 
@@ -763,7 +1048,10 @@ void BgAutoQueue::Update(uint32 diff)
 
     uint32 const target = (_firstPass && _initialDelayMs > 0) ? _initialDelayMs : _intervalMs;
 
-    if (!_warningSent && target > _warningLeadMs && (target - _elapsedMs) <= _warningLeadMs)
+    // uint64 sum: plain (target - _elapsedMs) underflows when one stalled
+    // world tick carries _elapsedMs past target, silently skipping the
+    // promised warning (it then fires late, right before the pass below).
+    if (!_warningSent && target > _warningLeadMs && uint64(_elapsedMs) + _warningLeadMs >= target)
     {
         BroadcastWarning();
         _warningSent = true;

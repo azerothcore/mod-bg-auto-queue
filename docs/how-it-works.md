@@ -84,6 +84,9 @@ You're skipped for an event (this event only) if you're:
 - **using the Dungeon Finder (LFG)**,
 - a **Death Knight still in the Ebon Hold starting zone**,
 - a **Game Master** (skipped by default; this can be turned off),
+- **flagged AFK** (skipped by default; this can be turned off — note the game
+  flags you AFK automatically after a few minutes of inactivity, so if you were
+  idle you may get neither the warning nor the pop-up),
 - carrying one of the **configured skip auras** (a server setting).
 
 Once whatever's blocking you clears, you'll be considered again at the next
@@ -93,6 +96,16 @@ event.
 
 Don't want to wait for an event? Open the Battleground window (press **H**) and
 queue yourself as usual. Events are just a convenience on top of that.
+
+**One catch:** while you hold the queue spot an event gave you, the game
+silently ignores a manual re-join of that **same** Battleground — nothing
+happens when you click. The same applies to **Join as Group**: it silently
+fails for the whole party if any member holds the event's queue spot. To queue
+for that Battleground with friends right after an event, first **leave the
+event queue** (click the battlefields icon next to the minimap and leave), or
+wait for the invite and decline it — then queue as a group normally. Queueing
+for a *different* Battleground is unaffected (you can be in two queues at
+once).
 
 ## Command reference
 

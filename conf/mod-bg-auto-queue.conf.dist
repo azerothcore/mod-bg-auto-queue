@@ -13,6 +13,14 @@
 #    ".bgevents off" still works but lasts only for the current session, and a
 #    warning is logged at startup. This module does not change the core config.
 #
+#    NOTE: when no pool candidate can reach its minimum player count for a
+#    bracket, the pass still queues the bracket into the smallest battleground
+#    to seed it. Until that queue pops (or the player leaves it), the core
+#    blocks Random Battleground joins, and with "JoinBGAndLFG.Enable = 0" (the
+#    core default) it also blocks joining the Dungeon Finder. Realms where
+#    below-minimum brackets are common should consider "JoinBGAndLFG.Enable=1"
+#    so seeded players keep Dungeon Finder access.
+#
 #    BgAutoQueue.Enable
 #        Description: Enable the automatic, periodic battleground queue pass.
 #                     When enabled, the module periodically gathers eligible
@@ -61,10 +69,12 @@ BgAutoQueue.Level.Max = 79
 #                         7  = Eye of the Storm
 #                         9  = Strand of the Ancients
 #                         30 = Isle of Conquest
-#                     Invalid IDs, arenas and Random Battleground (32) are
-#                     rejected at load with a warning. If the pool ends up
-#                     empty, only live-battleground reinforcement can queue
-#                     players.
+#                     Non-numeric entries and Random Battleground (32) are
+#                     rejected at load with a warning; unknown IDs, arenas and
+#                     battlegrounds disabled via the `disables` table are
+#                     reported with a warning at the first pass after each
+#                     (re)load. If the pool ends up empty, only
+#                     live-battleground reinforcement can queue players.
 #        Default:     "2,3,7" - Warsong Gulch, Arathi Basin, Eye of the Storm
 #
 
@@ -125,7 +135,10 @@ BgAutoQueue.BroadcastMessage = "A Battleground event is starting shortly. Type .
 #                     faction, so mode 1 can queue faction-lopsided batches
 #                     that never pop; players stay queued until enough
 #                     minority-faction players appear. Without a
-#                     cross-faction matcher, set this to 0.
+#                     cross-faction matcher, set this to 0. With mod-cfbg
+#                     active (CFBG.Enable = 1) keep this at 1: mod-cfbg fills
+#                     both teams from the total, so per-faction viability
+#                     under-queues (a warning is logged on this combination).
 #        Default:     1 - Cross-faction: total players >= 2 x MinPlayersPerTeam
 #                         (requires a cross-faction matcher such as mod-cfbg)
 #                     0 - Vanilla: Alliance >= min AND Horde >= min
@@ -146,8 +159,11 @@ BgAutoQueue.SkipGameMasters = 1
 #
 #    BgAutoQueue.SkipAFK
 #        Description: Skip players flagged as AFK in both the warning and the
-#                     queueing, so idle characters are not teleported into a
-#                     battleground.
+#                     queueing, so idle characters do not receive queue invites
+#                     they will never answer. (Nobody is ever teleported
+#                     automatically: entering always requires the player to
+#                     click "Enter Battle".) Note that the client flags idle
+#                     players AFK automatically after a few minutes.
 #        Default:     1 - Skip AFK players
 #                     0 - Include AFK players
 #

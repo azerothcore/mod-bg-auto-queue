@@ -56,17 +56,26 @@ public:
             return true;
         }
 
-        if (sBgAutoQueue->IsOptedOut(player))
-            handler->SendSysMessage("Battleground events are currently DISABLED for your character.");
-        else
-            handler->SendSysMessage("Battleground events are currently ENABLED for your character.");
+        BgAutoQueue::SkipReason reason = BgAutoQueue::SkipReason::NotInWorld;
+        bool const eligible = sBgAutoQueue->IsQueueEligible(player, &reason);
 
-        uint32 msToNext = sBgAutoQueue->GetTimeUntilNextPass();
-        if (sBgAutoQueue->IsEnabled() && msToNext > 0)
-            handler->PSendSysMessage("Next scheduled event in {}.", secsToTimeString(msToNext / 1000));
-        else
-            handler->SendSysMessage("There are no scheduled events (an administrator may still trigger one).");
+        uint32 const msToNext = sBgAutoQueue->GetTimeUntilNextPass();
+        bool const eventsScheduled = sBgAutoQueue->IsEnabled() && msToNext > 0;
 
+        if (!eventsScheduled)
+        {
+            handler->SendSysMessage("Battleground automatic events are currently turned OFF on this server. An administrator can still trigger one manually.");
+            if (!eligible)
+                handler->PSendSysMessage("Battleground events are DISABLED for your character because {}", GetPlayerSkipReasonMessage(reason));
+            return true;
+        }
+
+        if (eligible)
+            handler->SendSysMessage("Battleground events are ENABLED for your character. You will be auto-queued at the next event.");
+        else
+            handler->PSendSysMessage("Battleground events are DISABLED for your character because {}", GetPlayerSkipReasonMessage(reason));
+
+        handler->PSendSysMessage("Next scheduled event in {}.", secsToTimeString(msToNext / 1000));
         return true;
     }
 
@@ -97,6 +106,29 @@ public:
     }
 
 private:
+    // Second-person wording for the .bgevents (no-arg) player report. Distinct
+    // from GetSkipReasonLabel, which is operator-flavored copy for .bgevents run.
+    // Each clause ends with its own period; the format string adds none.
+    static char const* GetPlayerSkipReasonMessage(BgAutoQueue::SkipReason reason)
+    {
+        switch (reason)
+        {
+            case BgAutoQueue::SkipReason::OptedOut:            return "you opted out. Use \".bgevents on\" to opt back in.";
+            case BgAutoQueue::SkipReason::Level:               return "your level is outside the range set for battleground events.";
+            case BgAutoQueue::SkipReason::Dungeon:             return "you are in a dungeon or raid.";
+            case BgAutoQueue::SkipReason::InBattleground:      return "you are already in a battleground.";
+            case BgAutoQueue::SkipReason::AlreadyQueued:       return "you are already queued elsewhere (or have no free queue slot).";
+            case BgAutoQueue::SkipReason::Deserter:            return "you have the Deserter debuff or cannot currently join a battleground.";
+            case BgAutoQueue::SkipReason::Lfg:                 return "you are using the LFG (Dungeon Finder) system.";
+            case BgAutoQueue::SkipReason::DeathKnightEbonHold: return "your Death Knight has not yet left Ebon Hold.";
+            case BgAutoQueue::SkipReason::GameMaster:          return "you are in GM mode.";
+            case BgAutoQueue::SkipReason::Afk:                 return "you are flagged AFK.";
+            case BgAutoQueue::SkipReason::Aura:                return "you have an aura that excludes you from battleground events.";
+            case BgAutoQueue::SkipReason::NoBracket:           return "there is no battleground bracket for your level.";
+            default:                                           return "you are not currently eligible for battleground events.";
+        }
+    }
+
     // Prints why online players were not queued, so an operator can tell an
     // opted-out character from a wrong-level one (etc.) without reading logs.
     static void ReportSkips(ChatHandler* handler, BgAutoQueue::QueuePassResult const& result)

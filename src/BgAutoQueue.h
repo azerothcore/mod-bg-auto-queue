@@ -64,6 +64,13 @@ public:
 
     static char const* GetSkipReasonLabel(SkipReason reason);
 
+    // Full gather-time per-player queue eligibility: every IsEligible gate plus
+    // the reference-map bracket check (NoBracket). On false, *reason is the first
+    // failing gate; on true, *bracket (when non-null) gets the resolved bracket.
+    // Public so .bgevents can report real eligibility with the pass's own logic.
+    bool IsQueueEligible(Player* player, SkipReason* reason = nullptr,
+        PvPDifficultyEntry const** bracket = nullptr) const;
+
     // Outcome of a queue pass, reported back to .bgevents run so an operator
     // can see whether anyone was actually queued, broken down per bracket,
     // plus why the rest were skipped.

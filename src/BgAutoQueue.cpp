@@ -1095,7 +1095,7 @@ void BgAutoQueue::BroadcastWarning() const
     uint32 sent = 0;
     for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
     {
-        if (!IsEligible(player))
+        if (!IsQueueEligible(player))
             continue;
 
         WorldSession* session = player->GetSession();

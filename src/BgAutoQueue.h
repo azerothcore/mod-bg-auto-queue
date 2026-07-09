@@ -126,10 +126,11 @@ private:
         uint32 maxLevel = 0;
     };
 
-    // Shared per-player eligibility used by both the queue pass and the
-    // warning broadcast. Excludes the BG-specific OnPlayerCanJoinInBattleground
-    // Queue veto (that runs only at queue time). When non-null, reason is set
-    // to the first failing filter (only meaningful when this returns false).
+    // Shared per-player eligibility used by IsQueueEligible and by the
+    // queue-time re-check in QueueBucket. Excludes the BG-specific
+    // OnPlayerCanJoinInBattlegroundQueue veto (that runs only at queue time).
+    // When non-null, reason is set to the first failing filter (only
+    // meaningful when this returns false).
     bool IsEligible(Player* player, SkipReason* reason = nullptr) const;
 
     // True when the player can be queued into bgTypeId at their level.

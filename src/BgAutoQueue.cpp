@@ -381,6 +381,24 @@ bool BgAutoQueue::IsEligible(Player* player, SkipReason* reason) const
     return true;
 }
 
+bool BgAutoQueue::IsQueueEligible(Player* player, SkipReason* reason, PvPDifficultyEntry const** bracket) const
+{
+    if (!IsEligible(player, reason))
+        return false;
+
+    PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketByLevel(BG_BRACKET_REFERENCE_MAP, player->GetLevel());
+    if (!bracketEntry)
+    {
+        if (reason)
+            *reason = SkipReason::NoBracket;
+        return false;
+    }
+
+    if (bracket)
+        *bracket = bracketEntry;
+    return true;
+}
+
 Battleground* BgAutoQueue::GetDeserterCheckTemplate() const
 {
     // CanJoinToBattleground only reads the template's arena/RB type, which is
@@ -984,16 +1002,10 @@ BgAutoQueue::QueuePassResult BgAutoQueue::RunQueuePass()
         ++result.considered;
 
         SkipReason reason = SkipReason::NotInWorld;
-        if (!IsEligible(player, &reason))
+        PvPDifficultyEntry const* bracketEntry = nullptr;
+        if (!IsQueueEligible(player, &reason, &bracketEntry))
         {
             ++result.skipped[static_cast<size_t>(reason)];
-            continue;
-        }
-
-        PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketByLevel(BG_BRACKET_REFERENCE_MAP, player->GetLevel());
-        if (!bracketEntry)
-        {
-            ++result.skipped[static_cast<size_t>(SkipReason::NoBracket)];
             continue;
         }
 
@@ -1083,7 +1095,7 @@ void BgAutoQueue::BroadcastWarning() const
     uint32 sent = 0;
     for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
     {
-        if (!IsEligible(player))
+        if (!IsQueueEligible(player))
             continue;
 
         WorldSession* session = player->GetSession();

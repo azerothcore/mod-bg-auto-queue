@@ -64,6 +64,13 @@ public:
 
     static char const* GetSkipReasonLabel(SkipReason reason);
 
+    // Full gather-time per-player queue eligibility: every IsEligible gate plus
+    // the reference-map bracket check (NoBracket). On false, *reason is the first
+    // failing gate; on true, *bracket (when non-null) gets the resolved bracket.
+    // Public so .bgevents can report real eligibility with the pass's own logic.
+    bool IsQueueEligible(Player* player, SkipReason* reason = nullptr,
+        PvPDifficultyEntry const** bracket = nullptr) const;
+
     // Outcome of a queue pass, reported back to .bgevents run so an operator
     // can see whether anyone was actually queued, broken down per bracket,
     // plus why the rest were skipped.
@@ -119,10 +126,11 @@ private:
         uint32 maxLevel = 0;
     };
 
-    // Shared per-player eligibility used by both the queue pass and the
-    // warning broadcast. Excludes the BG-specific OnPlayerCanJoinInBattleground
-    // Queue veto (that runs only at queue time). When non-null, reason is set
-    // to the first failing filter (only meaningful when this returns false).
+    // Shared per-player eligibility used by IsQueueEligible and by the
+    // queue-time re-check in QueueBucket. Excludes the BG-specific
+    // OnPlayerCanJoinInBattlegroundQueue veto (that runs only at queue time).
+    // When non-null, reason is set to the first failing filter (only
+    // meaningful when this returns false).
     bool IsEligible(Player* player, SkipReason* reason = nullptr) const;
 
     // True when the player can be queued into bgTypeId at their level.

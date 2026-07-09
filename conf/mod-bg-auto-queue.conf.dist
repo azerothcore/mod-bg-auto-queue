@@ -7,11 +7,9 @@
 ###################################################################################################
 # mod-bg-auto-queue
 #
-#    DEPENDENCY: per-character ".bgevents" opt-out is stored via the core
-#    PlayerSettings system, which only persists across logins when the core
-#    config "EnablePlayerSettings" is set to 1. With it 0 (the core default),
-#    ".bgevents off" still works but lasts only for the current session, and a
-#    warning is logged at startup. This module does not change the core config.
+#    DEPENDENCY: Account-wide ".bgevents" opt-out is stored in the custom
+#    `mod_bg_auto_queue_account_settings` database table. Ensure you run the SQL migration on your
+#    characters database before using the module.
 #
 #    NOTE: when no pool candidate can reach its minimum player count for a
 #    bracket, the pass still queues the bracket into the smallest battleground

@@ -49,17 +49,17 @@ public:
             sBgAutoQueue->SetOptOut(player, !*enable);
 
             if (*enable)
-                handler->SendSysMessage("Battleground events enabled for your character.");
+                handler->SendSysMessage("Battleground events enabled for your account.");
             else
-                handler->SendSysMessage("Battleground events disabled for your character. You will not be auto-queued. Use .bgevents on to opt back in.");
+                handler->SendSysMessage("Battleground events disabled for your account. You will not be auto-queued. Use .bgevents on to opt back in.");
 
             return true;
         }
 
         if (sBgAutoQueue->IsOptedOut(player))
-            handler->SendSysMessage("Battleground events are currently DISABLED for your character.");
+            handler->SendSysMessage("Battleground events are currently DISABLED for your account.");
         else
-            handler->SendSysMessage("Battleground events are currently ENABLED for your character.");
+            handler->SendSysMessage("Battleground events are currently ENABLED for your account.");
 
         uint32 msToNext = sBgAutoQueue->GetTimeUntilNextPass();
         if (sBgAutoQueue->IsEnabled() && msToNext > 0)

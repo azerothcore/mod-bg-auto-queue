@@ -12,17 +12,14 @@
 
 #include <array>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 class Battleground;
 class Player;
 struct PvPDifficultyEntry;
 
-// PlayerSettings layout for this module. source = "mod-bg-auto-queue".
-enum BgAutoQueueSetting
-{
-    BG_AUTO_QUEUE_SETTING_OPT_OUT = 0 // value: 0 = opted in (default), 1 = opted out
-};
+// Opt-out settings are stored account-wide in a custom database table.
 
 class BgAutoQueue
 {
@@ -33,8 +30,7 @@ public:
 
     bool IsEnabled() const { return _enabled; }
 
-    // Opt-out is stored as a per-character core PlayerSetting; these are thin
-    // wrappers over Player::GetPlayerSetting/UpdatePlayerSetting.
+    // Opt-out is stored account-wide.
     bool IsOptedOut(Player* player) const;
     void SetOptOut(Player* player, bool optedOut);
 
@@ -265,6 +261,8 @@ private:
     // at config-load time, and may change on .reload). Cheap: _poolRaw is tiny.
     void ResolvePool();
 
+    void LoadAccountSettings();
+
     bool _enabled = true;
     uint32 _levelMin = 10;
     uint32 _levelMax = 79;
@@ -280,6 +278,8 @@ private:
     bool _skipAfk = true;
     std::vector<uint32> _skipAuras; // aura ids that exclude a player from a pass
     std::string _broadcastMessage;
+
+    std::unordered_set<uint32> _optedOutAccounts;
 
     uint32 _elapsedMs = 0;
     bool _warningSent = false;

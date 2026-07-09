@@ -13,6 +13,7 @@
 #include "Config.h"
 #include "Containers.h"
 #include "DBCStores.h"
+#include "DatabaseEnv.h"
 #include "DisableMgr.h"
 #include "LFGMgr.h"
 #include "Log.h"
@@ -185,13 +186,7 @@ void BgAutoQueue::LoadConfig()
     LOG_INFO("module", "mod-bg-auto-queue: enabled={}, levels=[{}-{}], configured pool size={}, interval={} min, initialDelay={} s, warningLead={} s, crossFaction={}, cfbg={}, evenTeamsStrict={}, skipGM={}, skipAFK={}, skipAuras={}.",
         _enabled, _levelMin, _levelMax, _poolRaw.size(), intervalMin, initialDelaySec, warningLeadSec, _crossFaction, _cfbgEnabled, _evenTeamsStrict, _skipGameMasters, _skipAfk, _skipAuras.size());
 
-    // Opt-out is stored via the core PlayerSettings system, which only persists
-    // across logins when EnablePlayerSettings is on. Without it, .bgevents
-    // opt-out still works but only for the current session.
-    if (!sWorld->getBoolConfig(CONFIG_PLAYER_SETTINGS_ENABLED))
-        LOG_WARN("module", "mod-bg-auto-queue: EnablePlayerSettings is 0; "
-            ".bgevents opt-out works only for the current session and will not "
-            "persist across logins until an administrator sets EnablePlayerSettings = 1.");
+    LoadAccountSettings();
 }
 
 void BgAutoQueue::ResolvePool()
@@ -248,14 +243,28 @@ void BgAutoQueue::ResolvePool()
 
 bool BgAutoQueue::IsOptedOut(Player* player) const
 {
-    // GetPlayerSetting is non-const (it lazily creates a zero-default entry),
-    // but the constness here is on BgAutoQueue, not on the Player* argument.
-    return player->GetPlayerSetting("mod-bg-auto-queue", BG_AUTO_QUEUE_SETTING_OPT_OUT).IsEnabled();
+    if (!player || !player->GetSession())
+        return false;
+
+    return _optedOutAccounts.find(player->GetSession()->GetAccountId()) != _optedOutAccounts.end();
 }
 
 void BgAutoQueue::SetOptOut(Player* player, bool optedOut)
 {
-    player->UpdatePlayerSetting("mod-bg-auto-queue", BG_AUTO_QUEUE_SETTING_OPT_OUT, optedOut ? 1u : 0u);
+    if (!player || !player->GetSession())
+        return;
+
+    uint32 const accountId = player->GetSession()->GetAccountId();
+    if (optedOut)
+    {
+        _optedOutAccounts.insert(accountId);
+        CharacterDatabase.Execute(Acore::StringFormat("REPLACE INTO mod_bg_auto_queue_account_settings (account_id, opted_out) VALUES ({}, 1)", accountId));
+    }
+    else
+    {
+        _optedOutAccounts.erase(accountId);
+        CharacterDatabase.Execute(Acore::StringFormat("DELETE FROM mod_bg_auto_queue_account_settings WHERE account_id = {}", accountId));
+    }
 }
 
 bool BgAutoQueue::IsLevelEligible(uint8 level) const
@@ -1095,4 +1104,19 @@ void BgAutoQueue::BroadcastWarning() const
     }
 
     LOG_DEBUG("module", "mod-bg-auto-queue: broadcast warning sent to {} player(s).", sent);
+}
+
+void BgAutoQueue::LoadAccountSettings()
+{
+    _optedOutAccounts.clear();
+    QueryResult result = CharacterDatabase.Query("SELECT account_id FROM mod_bg_auto_queue_account_settings WHERE opted_out = 1");
+    if (result)
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            uint32 accountId = fields[0].Get<uint32>();
+            _optedOutAccounts.insert(accountId);
+        } while (result->NextRow());
+    }
 }

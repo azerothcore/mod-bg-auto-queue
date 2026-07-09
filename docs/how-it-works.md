@@ -61,7 +61,7 @@ premade party with your group.
 
 ## Opting out (and back in)
 
-If you'd rather never be auto-queued, you can turn it off for your character:
+If you'd rather never be auto-queued, you can turn it off for your account:
 
 - **`.bgevents off`** — stop being auto-queued (you'll no longer get pop-ups).
 - **`.bgevents on`** — opt back in.

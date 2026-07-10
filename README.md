@@ -13,6 +13,12 @@ eligible online player, groups them by PvP level bracket (10-19, 20-29, …,
 everyone in that bracket into it. A warning is broadcast `WarningLeadTime`
 seconds before each pass. Players choose whether to accept the queue popup;
 declining carries no penalty and they are simply considered again next pass.
+Declining or ignoring a module invite shows a chat hint about `.bgevents off`
+(see `BgAutoQueue.DeclineHint.Enable`), and after
+`BgAutoQueue.OptOutAfterDeclines` consecutive declined events the character is
+automatically opted out with a notice — reversible with `.bgevents on`;
+accepting an event invite resets the count. Manual queues never trigger any of
+this.
 
 Battleground selection per bracket:
 - **Live-battleground reinforcement (priority).** If a normal battleground is
@@ -86,12 +92,15 @@ Things to be aware of when running this on a live server:
   fire — use `.bgevents run` to trigger one on demand, or avoid reloading
   right before a pass is due.
 - **Opt-out is stored per character via the core PlayerSettings system**
-  (`source = "mod-bg-auto-queue"`, index 0; `1` = opted out). The core loads it
-  on login, saves it on logout, and deletes it when the character is deleted —
-  the module keeps no table of its own. **This requires the core config
-  `EnablePlayerSettings = 1` for the opt-out to persist across logins.** With it
-  `0` (the core default), `.bgevents off` still works but only for the current
-  session, and a warning is logged at startup.
+  (`source = "mod-bg-auto-queue"`; index 0: `0` = opted in, `1` = manual
+  opt-out via `.bgevents off`, `2` = automatic opt-out after consecutive
+  declines; index 1: the consecutive declined-invite counter). The core loads
+  it on login, saves it on logout, and deletes it when the character is
+  deleted — the module keeps no table of its own. **This requires the core
+  config `EnablePlayerSettings = 1` for the opt-out (and the counter) to
+  persist across logins.** With it `0` (the core default), `.bgevents off`
+  still works but only for the current session, and a warning is logged at
+  startup.
 
 ## Installation
 
@@ -118,10 +127,12 @@ All options are documented in `conf/mod-bg-auto-queue.conf.dist`:
 - `BgAutoQueue.SkipGameMasters` — skip GMs in the warning and the queueing.
 - `BgAutoQueue.SkipAFK` — skip players flagged AFK (on by default; note the client auto-flags idle players).
 - `BgAutoQueue.SkipAuras` — CSV of aura IDs whose carriers are skipped for the pass.
+- `BgAutoQueue.DeclineHint.Enable` — chat hint about `.bgevents off` after a declined/expired module invite (the auto-opt-out notice below is always sent).
+- `BgAutoQueue.OptOutAfterDeclines` — consecutive declined module events before the character is automatically opted out (`0` disables the auto-opt-out).
 
 ## Commands
 
-- `.bgevents on` — opt the current character back into battleground events.
+- `.bgevents on` — opt the current character back into battleground events (also resets the consecutive-decline count).
 - `.bgevents off` — opt the current character out (future passes only; does not dequeue an existing queue).
 - `.bgevents` — *(no argument)* show the opt-in state and the time until the next scheduled pass.
 - `.bgevents run` — *(GM, console-capable)* run a queue pass immediately, even when the automatic schedule is disabled. Does not reset the periodic timer.

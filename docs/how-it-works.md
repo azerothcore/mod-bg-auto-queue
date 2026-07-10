@@ -28,15 +28,24 @@ the countdown, so the next *scheduled* event still happens at its usual time.
    yourself.
 3. **You decide.** Click **Enter Battle** to join the match, or just ignore /
    decline the pop-up if you don't feel like it this time.
+4. **If you decline or ignore the pop-up**, a chat message reminds you how to
+   turn events off for good (`.bgevents off`), in case you'd rather not be
+   asked at all.
 
 That's it. Accepting drops you into the Battleground like any normal queue.
 
 ## Declining is totally fine
 
-If you ignore or decline the pop-up, **nothing bad happens** — no Deserter
-penalty, no cooldown, nothing. You simply get another chance at the next event.
-The Deserter debuff only ever applies if you *enter* a Battleground and *then*
+If you ignore or decline the pop-up, there's **no penalty** — no Deserter
+debuff, no cooldown — and you get another chance at the next event. The
+Deserter debuff only ever applies if you *enter* a Battleground and *then*
 leave it early, which has nothing to do with this.
+
+One thing to know: if you decline **several events in a row** (a server
+setting, normally 3), the server assumes you're not interested and **stops
+auto-inviting you**. A chat message tells you when that happens, and
+**`.bgevents on`** brings events back whenever you want. Accepting any event
+invite resets the count.
 
 ## Which Battleground you get
 
@@ -68,6 +77,10 @@ If you'd rather never be auto-queued, you can turn it off for your character:
 - **`.bgevents`** — check whether you're opted in, and see how long until the
   next event.
 
+The server also opts you out **automatically** after several declined events
+in a row (see "Declining is totally fine" above) — `.bgevents on` undoes that
+too.
+
 Opting out only affects **future** events; it won't remove you from a queue
 you're already in.
 
@@ -75,7 +88,8 @@ you're already in.
 
 You're skipped for an event (this event only) if you're:
 
-- **opted out** with `.bgevents off`,
+- **opted out** — with `.bgevents off`, or automatically after several
+  declined events in a row,
 - **outside the eligible level range** (by default below 10 or at max level),
 - **in a dungeon or raid**,
 - **already in a Battleground**,
@@ -102,10 +116,11 @@ silently ignores a manual re-join of that **same** Battleground — nothing
 happens when you click. The same applies to **Join as Group**: it silently
 fails for the whole party if any member holds the event's queue spot. To queue
 for that Battleground with friends right after an event, first **leave the
-event queue** (click the battlefields icon next to the minimap and leave), or
-wait for the invite and decline it — then queue as a group normally. Queueing
-for a *different* Battleground is unaffected (you can be in two queues at
-once).
+event queue** (click the battlefields icon next to the minimap and leave) —
+then queue as a group normally. You can also wait for the invite and decline
+it, but that counts toward the automatic opt-out described above; leaving the
+queue before the invite pops doesn't. Queueing for a *different* Battleground
+is unaffected (you can be in two queues at once).
 
 ## Command reference
 

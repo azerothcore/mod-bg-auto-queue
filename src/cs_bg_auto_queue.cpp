@@ -59,6 +59,17 @@ public:
         BgAutoQueue::SkipReason reason = BgAutoQueue::SkipReason::NotInWorld;
         bool const eligible = sBgAutoQueue->IsQueueEligible(player, &reason);
 
+        // An automatic opt-out (after several declined events) reads
+        // differently from a manual .bgevents off, so the player knows they
+        // never asked for it. GetPlayerSkipReasonMessage has no player
+        // context, hence the special case here.
+        auto skipReasonMessage = [player](BgAutoQueue::SkipReason skipReason) -> char const*
+        {
+            if (skipReason == BgAutoQueue::SkipReason::OptedOut && sBgAutoQueue->IsAutoOptedOut(player))
+                return "they were turned off automatically after you declined several events in a row. Use \".bgevents on\" to opt back in.";
+            return GetPlayerSkipReasonMessage(skipReason);
+        };
+
         uint32 const msToNext = sBgAutoQueue->GetTimeUntilNextPass();
         bool const eventsScheduled = sBgAutoQueue->IsEnabled() && msToNext > 0;
 
@@ -66,14 +77,14 @@ public:
         {
             handler->SendSysMessage("Battleground automatic events are currently turned OFF on this server. An administrator can still trigger one manually.");
             if (!eligible)
-                handler->PSendSysMessage("Battleground events are DISABLED for your character because {}", GetPlayerSkipReasonMessage(reason));
+                handler->PSendSysMessage("Battleground events are DISABLED for your character because {}", skipReasonMessage(reason));
             return true;
         }
 
         if (eligible)
             handler->SendSysMessage("Battleground events are ENABLED for your character. You will be auto-queued at the next event.");
         else
-            handler->PSendSysMessage("Battleground events are DISABLED for your character because {}", GetPlayerSkipReasonMessage(reason));
+            handler->PSendSysMessage("Battleground events are DISABLED for your character because {}", skipReasonMessage(reason));
 
         handler->PSendSysMessage("Next scheduled event in {}.", secsToTimeString(msToNext / 1000));
         return true;

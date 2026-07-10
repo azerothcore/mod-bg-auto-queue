@@ -1047,7 +1047,7 @@ void BgAutoQueue::OnModuleInviteDeclined(Player* player)
             // counter. The notice ignores _declineHintEnabled — a silent
             // auto-opt-out is never acceptable.
             player->UpdatePlayerSetting("mod-bg-auto-queue", BG_AUTO_QUEUE_SETTING_OPT_OUT, 2);
-            SendOptOutNotice(player);
+            SendOptOutNotice(player, count);
             LOG_DEBUG("module", "mod-bg-auto-queue: {} auto-opted out after {} consecutive declined events.",
                 player->GetName(), count);
             return;
@@ -1080,7 +1080,7 @@ void BgAutoQueue::SendDeclineHint(Player* player, uint32 remaining) const
     handler.SendNotification("You can turn off automatic BG invites (see chat).");
 }
 
-void BgAutoQueue::SendOptOutNotice(Player* player) const
+void BgAutoQueue::SendOptOutNotice(Player* player, uint32 count) const
 {
     WorldSession* session = player->GetSession();
     if (!session)
@@ -1091,7 +1091,7 @@ void BgAutoQueue::SendOptOutNotice(Player* player) const
         "|cffff8800|||r You have declined {} Battleground events in a row, so automatic invites are now turned off for this character.\n"
         "|cffff8800|||r Type |cff00ccff.bgevents on|r if you want them back.\n"
         "|cffff8800|||r",
-        _optOutAfterDeclines);
+        count);
 
     ChatHandler handler(session);
     handler.SendSysMessage(text);

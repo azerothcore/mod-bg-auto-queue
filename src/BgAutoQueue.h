@@ -284,7 +284,7 @@ private:
     // remaining = declines left before the auto-opt-out; 0 omits the
     // countdown line (OptOutAfterDeclines disabled).
     void SendDeclineHint(Player* player, uint32 remaining) const;
-    void SendOptOutNotice(Player* player) const;
+    void SendOptOutNotice(Player* player, uint32 count) const;
 
     // One queue entry the module created for a player. joinTime is the core
     // GroupQueueInfo::JoinTime captured at AddGroup: queue removals can happen

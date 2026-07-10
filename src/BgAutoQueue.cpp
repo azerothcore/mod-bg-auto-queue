@@ -14,6 +14,7 @@
 #include "Containers.h"
 #include "DBCStores.h"
 #include "DisableMgr.h"
+#include "GameTime.h"
 #include "LFGMgr.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
@@ -156,6 +157,9 @@ void BgAutoQueue::LoadConfig()
     _skipAfk          = sConfigMgr->GetOption<bool>("BgAutoQueue.SkipAFK", true);
     _broadcastMessage = sConfigMgr->GetOption<std::string>("BgAutoQueue.BroadcastMessage", BG_AUTO_QUEUE_DEFAULT_BROADCAST);
 
+    _declineHintEnabled  = sConfigMgr->GetOption<bool>("BgAutoQueue.DeclineHint.Enable", true);
+    _optOutAfterDeclines = sConfigMgr->GetOption<uint32>("BgAutoQueue.OptOutAfterDeclines", 3);
+
     _skipAuras.clear();
     std::string const skipAurasStr = sConfigMgr->GetOption<std::string>("BgAutoQueue.SkipAuras", "");
     for (std::string_view token : Acore::Tokenize(skipAurasStr, ',', false))
@@ -174,6 +178,9 @@ void BgAutoQueue::LoadConfig()
     // _pendingDrains survives a reload on purpose: it only nudges the core
     // queue to serve players a previous pass already queued, and every entry
     // is re-validated against the current templates before each nudge.
+    // _trackedQueues survives too: entries self-validate via JoinTime, and
+    // clearing them would silence the decline hint for anyone queued by a
+    // pass that ran just before the reload.
     _elapsedMs            = 0;
     _warningSent          = false;
     _firstPass            = true;
@@ -182,8 +189,8 @@ void BgAutoQueue::LoadConfig()
     _deserterWarnLogged   = false;
     _poolResolveLogged    = false;
 
-    LOG_INFO("module", "mod-bg-auto-queue: enabled={}, levels=[{}-{}], configured pool size={}, interval={} min, initialDelay={} s, warningLead={} s, crossFaction={}, cfbg={}, evenTeamsStrict={}, skipGM={}, skipAFK={}, skipAuras={}.",
-        _enabled, _levelMin, _levelMax, _poolRaw.size(), intervalMin, initialDelaySec, warningLeadSec, _crossFaction, _cfbgEnabled, _evenTeamsStrict, _skipGameMasters, _skipAfk, _skipAuras.size());
+    LOG_INFO("module", "mod-bg-auto-queue: enabled={}, levels=[{}-{}], configured pool size={}, interval={} min, initialDelay={} s, warningLead={} s, crossFaction={}, cfbg={}, evenTeamsStrict={}, skipGM={}, skipAFK={}, skipAuras={}, declineHint={}, optOutAfterDeclines={}.",
+        _enabled, _levelMin, _levelMax, _poolRaw.size(), intervalMin, initialDelaySec, warningLeadSec, _crossFaction, _cfbgEnabled, _evenTeamsStrict, _skipGameMasters, _skipAfk, _skipAuras.size(), _declineHintEnabled, _optOutAfterDeclines);
 
     // Opt-out is stored via the core PlayerSettings system, which only persists
     // across logins when EnablePlayerSettings is on. Without it, .bgevents
@@ -250,12 +257,22 @@ bool BgAutoQueue::IsOptedOut(Player* player) const
 {
     // GetPlayerSetting is non-const (it lazily creates a zero-default entry),
     // but the constness here is on BgAutoQueue, not on the Player* argument.
-    return player->GetPlayerSetting("mod-bg-auto-queue", BG_AUTO_QUEUE_SETTING_OPT_OUT).IsEnabled();
+    // Not IsEnabled(): that is an equality-with-1 check and would miss the
+    // auto-opt-out value 2.
+    return player->GetPlayerSetting("mod-bg-auto-queue", BG_AUTO_QUEUE_SETTING_OPT_OUT).value != 0;
+}
+
+bool BgAutoQueue::IsAutoOptedOut(Player* player) const
+{
+    return player->GetPlayerSetting("mod-bg-auto-queue", BG_AUTO_QUEUE_SETTING_OPT_OUT).value == 2;
 }
 
 void BgAutoQueue::SetOptOut(Player* player, bool optedOut)
 {
     player->UpdatePlayerSetting("mod-bg-auto-queue", BG_AUTO_QUEUE_SETTING_OPT_OUT, optedOut ? 1u : 0u);
+    // The counter describes consecutive declines within the current opt-in
+    // period only, so any explicit toggle restarts it.
+    player->UpdatePlayerSetting("mod-bg-auto-queue", BG_AUTO_QUEUE_SETTING_DECLINE_COUNT, 0);
 }
 
 bool BgAutoQueue::IsLevelEligible(uint8 level) const
@@ -892,6 +909,11 @@ uint32 BgAutoQueue::QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const
         uint32 avgWaitTime = bgQueue.GetAverageQueueWaitTime(ginfo);
         uint32 queueSlot = player->AddBattlegroundQueueId(bgQueueTypeId);
 
+        // Overwriting a stale entry is fine: gather-time eligibility rejects
+        // anyone already in a BG queue, so the player holds no other live
+        // module entry.
+        _trackedQueues[player->GetGUID()] = { bgQueueTypeId, ginfo->JoinTime };
+
         if (WorldSession* session = player->GetSession())
         {
             WorldPacket data;
@@ -920,6 +942,160 @@ uint32 BgAutoQueue::QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const
     }
 
     return queued;
+}
+
+void BgAutoQueue::UntrackPlayer(ObjectGuid guid)
+{
+    _trackedQueues.erase(guid);
+}
+
+void BgAutoQueue::HandleBattleFieldPort(Player* player, uint8 arenaType, BattlegroundTypeId bgTypeId, uint8 action)
+{
+    auto itr = _trackedQueues.find(player->GetGUID());
+    if (itr == _trackedQueues.end())
+        return;
+
+    TrackedQueue const tracked = itr->second;
+    BattlegroundQueueTypeId const queueTypeId = BattlegroundMgr::BGQueueTypeId(bgTypeId, arenaType);
+
+    if (action == 1) // accept ("Enter Battle")
+    {
+        // A successful accept removes the player from ALL other BG queues, so
+        // the tracking entry is dead whichever queue was accepted. A rare
+        // failed accept (e.g. freeze aura) untracks early — benign direction:
+        // a hint is missed, a false hint can never fire.
+        _trackedQueues.erase(itr);
+
+        GroupQueueInfo ginfo;
+        if (queueTypeId == tracked.queueTypeId
+            && sBattlegroundMgr->GetBattlegroundQueue(queueTypeId).GetPlayerGroupInfoData(player->GetGUID(), &ginfo)
+            && ginfo.JoinTime == tracked.joinTime)
+            player->UpdatePlayerSetting("mod-bg-auto-queue", BG_AUTO_QUEUE_SETTING_DECLINE_COUNT, 0);
+
+        return;
+    }
+
+    // action == 0: leave queue / decline. A different queue means a manual
+    // queue action; the module entry is untouched.
+    if (queueTypeId != tracked.queueTypeId)
+        return;
+
+    GroupQueueInfo ginfo;
+    if (!sBattlegroundMgr->GetBattlegroundQueue(queueTypeId).GetPlayerGroupInfoData(player->GetGUID(), &ginfo)
+        || ginfo.JoinTime != tracked.joinTime)
+    {
+        // Stale: our entry left the queue without any hook (invited BG was
+        // deleted or ended) and this answers a later manual re-queue.
+        _trackedQueues.erase(itr);
+        return;
+    }
+
+    _trackedQueues.erase(itr);
+
+    // No live invite = pre-invite leave via the queue icon (the documented
+    // group-play workflow): no message, no count.
+    if (ginfo.IsInvitedToBGInstanceGUID != 0)
+        OnModuleInviteDeclined(player);
+}
+
+void BgAutoQueue::HandleInviteExpired(Player* player)
+{
+    auto itr = _trackedQueues.find(player->GetGUID());
+    if (itr == _trackedQueues.end())
+        return;
+
+    TrackedQueue const tracked = itr->second;
+
+    GroupQueueInfo ginfo;
+    if (!sBattlegroundMgr->GetBattlegroundQueue(tracked.queueTypeId).GetPlayerGroupInfoData(player->GetGUID(), &ginfo)
+        || ginfo.JoinTime != tracked.joinTime)
+    {
+        _trackedQueues.erase(itr);
+        return;
+    }
+
+    // The expiry hook carries no queue identity, but RemoveInviteTime pins it
+    // down: the invite that just ran out is due (<= now), while a concurrent
+    // invite from another (manual) queue still lies in the future. When it
+    // isn't ours, keep tracking — our entry's own expiry or the player's
+    // answer lands here later. Same-batch double expiry counts once: the
+    // first call untracks, the second finds nothing.
+    if (ginfo.IsInvitedToBGInstanceGUID == 0
+        || GameTime::GetGameTimeMS().count() < ginfo.RemoveInviteTime)
+        return;
+
+    _trackedQueues.erase(itr);
+    OnModuleInviteDeclined(player);
+}
+
+void BgAutoQueue::OnModuleInviteDeclined(Player* player)
+{
+    // Opted out while queued (opting out never dequeues): don't nag, don't count.
+    if (IsOptedOut(player))
+        return;
+
+    uint32 count = 0;
+    if (_optOutAfterDeclines > 0)
+    {
+        count = player->GetPlayerSetting("mod-bg-auto-queue", BG_AUTO_QUEUE_SETTING_DECLINE_COUNT).value + 1;
+        player->UpdatePlayerSetting("mod-bg-auto-queue", BG_AUTO_QUEUE_SETTING_DECLINE_COUNT, count);
+
+        if (count >= _optOutAfterDeclines)
+        {
+            // Value 2 marks the opt-out as automatic (distinct .bgevents
+            // status text). Not SetOptOut: that writes 1 and resets the
+            // counter. The notice ignores _declineHintEnabled — a silent
+            // auto-opt-out is never acceptable.
+            player->UpdatePlayerSetting("mod-bg-auto-queue", BG_AUTO_QUEUE_SETTING_OPT_OUT, 2);
+            SendOptOutNotice(player, count);
+            LOG_DEBUG("module", "mod-bg-auto-queue: {} auto-opted out after {} consecutive declined events.",
+                player->GetName(), count);
+            return;
+        }
+    }
+
+    if (_declineHintEnabled)
+        SendDeclineHint(player, _optOutAfterDeclines > 0 ? _optOutAfterDeclines - count : 0);
+}
+
+void BgAutoQueue::SendDeclineHint(Player* player, uint32 remaining) const
+{
+    WorldSession* session = player->GetSession();
+    if (!session)
+        return;
+
+    std::string text =
+        "|cffff8800|||r\n"
+        "|cffff8800|||r If you no longer wish to be automatically invited to Battlegrounds, type: |cff00ccff.bgevents off|r\n";
+
+    if (remaining == 1)
+        text += "|cffff8800|||r If you decline one more event, automatic invites will stop on their own.\n";
+    else if (remaining > 1)
+        text += Acore::StringFormat("|cffff8800|||r If you decline {} more events in a row, automatic invites will stop on their own.\n", remaining);
+
+    text += "|cffff8800|||r";
+
+    ChatHandler handler(session);
+    handler.SendSysMessage(text);
+    handler.SendNotification("You can turn off automatic BG invites (see chat).");
+}
+
+void BgAutoQueue::SendOptOutNotice(Player* player, uint32 count) const
+{
+    WorldSession* session = player->GetSession();
+    if (!session)
+        return;
+
+    std::string const text = Acore::StringFormat(
+        "|cffff8800|||r\n"
+        "|cffff8800|||r You have declined {} Battleground events in a row, so automatic invites are now turned off for this character.\n"
+        "|cffff8800|||r Type |cff00ccff.bgevents on|r if you want them back.\n"
+        "|cffff8800|||r",
+        count);
+
+    ChatHandler handler(session);
+    handler.SendSysMessage(text);
+    handler.SendNotification("Automatic BG invites are now off (see chat).");
 }
 
 void BgAutoQueue::RegisterPendingDrain(BattlegroundQueueTypeId queueTypeId,

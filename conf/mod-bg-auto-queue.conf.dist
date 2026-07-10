@@ -7,9 +7,10 @@
 ###################################################################################################
 # mod-bg-auto-queue
 #
-#    DEPENDENCY: per-character ".bgevents" opt-out is stored via the core
-#    PlayerSettings system, which only persists across logins when the core
-#    config "EnablePlayerSettings" is set to 1. With it 0 (the core default),
+#    DEPENDENCY: per-character ".bgevents" opt-out and the consecutive-decline
+#    counter (see OptOutAfterDeclines) are stored via the core PlayerSettings
+#    system, which only persists across logins when the core config
+#    "EnablePlayerSettings" is set to 1. With it 0 (the core default),
 #    ".bgevents off" still works but lasts only for the current session, and a
 #    warning is logged at startup. This module does not change the core config.
 #
@@ -183,5 +184,36 @@ BgAutoQueue.SkipAFK = 1
 #
 
 BgAutoQueue.SkipAuras = ""
+
+#
+#    BgAutoQueue.DeclineHint.Enable
+#        Description: When a player declines (or lets expire) a Battleground
+#                     invite created by this module, send them a visible chat
+#                     hint explaining ".bgevents off". Gates ONLY the
+#                     per-decline hint; the automatic opt-out notice (see
+#                     OptOutAfterDeclines) is always sent. Manual queues are
+#                     never affected.
+#        Default:     1 - Send the hint
+#                     0 - No hint
+#
+
+BgAutoQueue.DeclineHint.Enable = 1
+
+#
+#    BgAutoQueue.OptOutAfterDeclines
+#        Description: After this many CONSECUTIVE declined or ignored module
+#                     invites, the character is automatically opted out (as if
+#                     they typed ".bgevents off") and told so. Accepting a
+#                     module invite or typing ".bgevents on" resets the count.
+#                     The count is stored via the core PlayerSettings system,
+#                     so it persists across logins only with
+#                     "EnablePlayerSettings = 1" (same dependency as the
+#                     opt-out itself, see the note at the top of this file).
+#        Default:     3
+#                     0 - Never opt out automatically (hints alone keep firing
+#                         if enabled)
+#
+
+BgAutoQueue.OptOutAfterDeclines = 3
 
 ###################################################################################################

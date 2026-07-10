@@ -12,6 +12,7 @@
 
 #include <array>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 class Battleground;
@@ -21,7 +22,8 @@ struct PvPDifficultyEntry;
 // PlayerSettings layout for this module. source = "mod-bg-auto-queue".
 enum BgAutoQueueSetting
 {
-    BG_AUTO_QUEUE_SETTING_OPT_OUT = 0 // value: 0 = opted in (default), 1 = opted out
+    BG_AUTO_QUEUE_SETTING_OPT_OUT = 0,      // 0 = opted in (default), 1 = manual opt-out, 2 = auto opt-out
+    BG_AUTO_QUEUE_SETTING_DECLINE_COUNT = 1 // consecutive module invites declined/ignored
 };
 
 class BgAutoQueue
@@ -36,7 +38,15 @@ public:
     // Opt-out is stored as a per-character core PlayerSetting; these are thin
     // wrappers over Player::GetPlayerSetting/UpdatePlayerSetting.
     bool IsOptedOut(Player* player) const;
+    bool IsAutoOptedOut(Player* player) const;
     void SetOptOut(Player* player, bool optedOut);
+
+    // Decline tracking, driven by the module PlayerScript: every
+    // CMSG_BATTLEFIELD_PORT answer, the invite-expired desertion hook, and
+    // logout cleanup. Only queue entries this module created are affected.
+    void HandleBattleFieldPort(Player* player, uint8 arenaType, BattlegroundTypeId bgTypeId, uint8 action);
+    void HandleInviteExpired(Player* player);
+    void UntrackPlayer(ObjectGuid guid);
 
     bool IsLevelEligible(uint8 level) const;
 
@@ -267,6 +277,26 @@ private:
 
     void BroadcastWarning() const;
 
+    // Shared decline path (explicit decline and expired invite): counter,
+    // auto-opt-out, and the player-facing messages.
+    void OnModuleInviteDeclined(Player* player);
+
+    // remaining = declines left before the auto-opt-out; 0 omits the
+    // countdown line (OptOutAfterDeclines disabled).
+    void SendDeclineHint(Player* player, uint32 remaining) const;
+    void SendOptOutNotice(Player* player, uint32 count) const;
+
+    // One queue entry the module created for a player. joinTime is the core
+    // GroupQueueInfo::JoinTime captured at AddGroup: queue removals can happen
+    // without any hook firing (invited BG deleted/ended before the invite ran
+    // out), so consumers must match joinTime to be sure an entry is still ours
+    // and not a later manual re-queue of the same queue type.
+    struct TrackedQueue
+    {
+        BattlegroundQueueTypeId queueTypeId = BATTLEGROUND_QUEUE_NONE;
+        uint32 joinTime = 0;
+    };
+
     // Rebuilds _pool from the configured _poolRaw against the battleground
     // templates that exist right now. Called at the start of every pass so a
     // pass always reflects the current templates (templates are not yet loaded
@@ -288,6 +318,8 @@ private:
     bool _skipAfk = true;
     std::vector<uint32> _skipAuras; // aura ids that exclude a player from a pass
     std::string _broadcastMessage;
+    bool _declineHintEnabled = true;
+    uint32 _optOutAfterDeclines = 3;
 
     uint32 _elapsedMs = 0;
     bool _warningSent = false;
@@ -306,6 +338,8 @@ private:
 
     std::vector<PendingDrain> _pendingDrains;
     uint32 _drainTimerMs = 0;
+
+    std::unordered_map<ObjectGuid, TrackedQueue> _trackedQueues;
 };
 
 #define sBgAutoQueue BgAutoQueue::instance()

@@ -181,7 +181,7 @@ private:
         uint32 minLevel, uint32 maxLevel) const;
 
     // One candidate-map bracket's share of a bucket. Core matching pops
-    // strictly per bracket_id, so viability and parity must be judged on these
+    // strictly per bracket_id, so viability must be judged on these
     // partitions, never on the pooled bucket total (AV's shifted brackets
     // split the 60-69 and 70-79 reference buckets in two; a pooled total can
     // look viable while every partition is below minimum).
@@ -229,18 +229,12 @@ private:
     // queue update per distinct bracket queued into and registers the bracket
     // for backlog draining (see UpdatePendingDrains). When liveBracket is set
     // (live-BG reinforcement), players whose own bracket differs are skipped —
-    // that game's queue list would never serve them. Under strict CFBG
-    // EvenTeams (see _evenTeamsStrict), a bracket whose wave (re-validated
-    // players plus that bracket's uninvited waiters) is odd leaves its newest
-    // player unqueued for this pass so no solo is stranded behind an
-    // allowedDiff of 0; the next pass picks them up. Parity is judged per
-    // bracket (matching pops per bracket, so global evenness guarantees
-    // nothing) and skipped entirely for live-BG reinforcement, where how many
-    // players fit depends on the live game's own team imbalance. Returns the
-    // number of players queued. When non-null, skippedAtQueueTime is
-    // incremented for each bucket player dropped by the queue-time re-check,
-    // the BG-specific veto, or the level/bracket mismatch skips (not for the
-    // parity trim — a deferral, not a drop).
+    // that game's queue list would never serve them. The whole verified bucket
+    // is queued, including an odd solo: under strict CFBG EvenTeams the matcher
+    // invites the even subset and leaves the odd one queued as backfill for the
+    // next decline. Returns the number of players queued. When non-null,
+    // skippedAtQueueTime is incremented for each bucket player dropped by the
+    // queue-time re-check, the BG-specific veto, or the level/bracket mismatch.
     uint32 QueueBucket(BattlegroundTypeId bgTypeId, BracketBucket const& bucket,
         Optional<BattlegroundBracketId> liveBracket, uint32* skippedAtQueueTime = nullptr);
 
@@ -313,7 +307,6 @@ private:
     uint32 _warningLeadMs = 60u * 1000u;
     bool _crossFaction = true;
     bool _cfbgEnabled = false;     // mirrored CFBG.Enable; selects which queue buckets the matcher reads
-    bool _evenTeamsStrict = false; // mod-cfbg EvenTeams active: match formation pins allowedDiff to 0 (see LoadConfig)
     bool _skipGameMasters = true;
     bool _skipAfk = true;
     std::vector<uint32> _skipAuras; // aura ids that exclude a player from a pass

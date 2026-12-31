@@ -24,6 +24,7 @@
 #include "StringFormat.h"
 #include "Tokenize.h"
 #include "World.h"
+#include "WorldConfig.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
